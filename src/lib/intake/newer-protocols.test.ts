@@ -4,6 +4,7 @@ import { parseSinusitisIntake } from "./sinusitis";
 import { parsePinkEyeIntake } from "./pink-eye";
 import { parseTrtIntake } from "./trt";
 import { parseHrtIntake } from "./hrt";
+import { parseHypertensionIntake, sampleReadings } from "./hypertension";
 
 function read(fields: Record<string, string | string[]>, checked: string[] = []) {
   return {
@@ -96,5 +97,35 @@ describe("parseHrtIntake", () => {
     const vaginal = parseHrtIntake(read({ ...answers, main_goal: "both" }, ["blood_in_urine"]));
     expect(vaginal.ok && vaginal.value).toMatchObject({ blood_in_urine: true, recurrent_urinary_infections: false });
     expect(pointers(parseHrtIntake(read({ ...answers, contraception: ["iud"] })))).toEqual(["iud_inserted_on", "iud_type"]);
+  });
+});
+
+describe("parseHypertensionIntake", () => {
+  const now = new Date("2026-11-29T12:00:00Z");
+  const answers = {
+    diagnosed_in_person: "yes", on_bp_medicine: "no", ever_took_bp_medicine: "no", bp_cuff_type: "upper_arm",
+    bp_cuff_model: "Omron", bp_cuff_validated: "yes", home_bp_readings: sampleReadings(now), could_become_pregnant: "no",
+    alcohol_drinks_per_week: "2",
+  };
+
+  it("builds Lithos's hypertension intake, with the log in Lithos's reading format", () => {
+    const parsed = parseHypertensionIntake(read(answers));
+    expect(parsed.ok && parsed.value).toMatchObject({
+      diagnosed_in_person: true, on_bp_medicine: false, ever_took_bp_medicine: false, heart_failure: false, pregnant: false,
+      could_become_pregnant: "no", alcohol_drinks_per_week: 2,
+    });
+    const readings = parsed.ok ? (parsed.value.home_bp_readings as string[]) : [];
+    expect(readings).toHaveLength(12);
+    expect(readings[0]).toBe("2026-11-28T07:30 128/82");
+    expect(parsed.ok && Object.keys(parsed.value)).not.toContain("contraception");
+  });
+
+  it("asks a current medicine's details, a recheck after a severe reading, and contraception when pregnancy is possible", () => {
+    expect(pointers(parseHypertensionIntake(read({ ...answers, on_bp_medicine: "yes" }))))
+      .toEqual(["bp_medicine_1", "bp_medicine_1_details", "last_bp_medicine_dose_on", "missed_doses_per_week"]);
+    const severe = `${sampleReadings(now)}\n2026-11-29 07:30 186/100`;
+    expect(pointers(parseHypertensionIntake(read({ ...answers, home_bp_readings: severe })))).toEqual(["high_reading_recheck"]);
+    expect(pointers(parseHypertensionIntake(read({ ...answers, could_become_pregnant: "unsure" })))).toEqual(["contraception"]);
+    expect(pointers(parseHypertensionIntake(read({ ...answers, home_bp_readings: "2026-11-28 07:30 128/82" })))).toEqual(["home_bp_readings"]);
   });
 });

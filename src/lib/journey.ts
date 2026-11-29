@@ -25,6 +25,7 @@ import { parseSinusitisIntake } from "./intake/sinusitis";
 import { parsePinkEyeIntake } from "./intake/pink-eye";
 import { parseTrtIntake } from "./intake/trt";
 import { parseHrtIntake } from "./intake/hrt";
+import { parseHypertensionIntake } from "./intake/hypertension";
 import { GLP1_PROGRAMS, parseGlp1Intake } from "./intake/glp1";
 import { WELLNESS_PARSERS, WELLNESS_PROGRAMS } from "./intake/wellness";
 import { intakeKey, type ProgramKey } from "./setup/programs";
@@ -51,7 +52,7 @@ export const INITIAL_JOURNEY_STATE: JourneyState = { status: "idle" };
 
 // UTI, sinusitis, pink eye, testosterone replacement and menopausal hormone
 // therapy: each parsed by its own module, with no photos.
-const NEWER_PROGRAMS = ["urinary_tract_infection", "sinusitis", "conjunctivitis", "testosterone_replacement", "menopausal_hormone_therapy"];
+const NEWER_PROGRAMS = ["urinary_tract_infection", "sinusitis", "conjunctivitis", "testosterone_replacement", "menopausal_hormone_therapy", "hypertension"];
 
 export type JourneyInput = {
   patient: Omit<PatientCreate, "external_id" | "telehealth_consented_at" | "identity_verified_at">;
@@ -230,6 +231,7 @@ function dermIntake(formData: FormData, program: ProgramKey): IntakeResult<DermI
     : program === "conjunctivitis" ? parsePinkEyeIntake(read)
     : program === "testosterone_replacement" ? parseTrtIntake(read)
     : program === "menopausal_hormone_therapy" ? parseHrtIntake(read)
+    : program === "hypertension" ? parseHypertensionIntake(read)
     : GLP1_PROGRAMS.includes(program) ? parseGlp1Intake(read, program)
     : WELLNESS_PARSERS[program] ? WELLNESS_PARSERS[program](read)
     : parseHyperpigmentationIntake(read);

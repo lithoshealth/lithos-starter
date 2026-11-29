@@ -67,6 +67,10 @@ import {
   HRT_CONTRACEPTION, HRT_CYCLE_PATTERNS, HRT_FLAGS, HRT_GOALS, HRT_HISTORY, HRT_IUD_TYPES, HRT_SCREENING_MEDICINES,
   HRT_SCREENING_STOPS, HRT_SEVERITIES, HRT_SYMPTOMS, HRT_VAGINAL_SAFETY,
 } from "@/lib/intake/hrt";
+import {
+  HTN_CONTRACEPTION, HTN_COULD_BECOME_PREGNANT, HTN_CUFF_TYPES, HTN_CUFF_VALIDATED, HTN_FLAGS, HTN_MEDICINES,
+  HTN_SCREENING_MEDICINES, HTN_SCREENING_STOPS, YES_NO, sampleReadings,
+} from "@/lib/intake/hypertension";
 import { newAttemptKey } from "../../idempotency-field";
 
 const FORM_ID = "intake-form";
@@ -1109,6 +1113,88 @@ export function IntakeForm({ brandName, program, style }: { brandName: string; p
             <div className="field-grid">
               <label className="field wide">Hormone therapy now or before <small>(one per line: the product, dose and prescriber; leave empty for none)</small><textarea name="prior_hormone_therapy" rows={2} maxLength={2000} /></label>
               {medicinesText("Medicines and supplements")}
+            </div>
+          ),
+        },
+      ]
+    : program === "hypertension" ? [
+        {
+          fields: ["diagnosed_in_person", "diagnosis_year"], title: `Welcome to ${brandName}. Was your high blood pressure diagnosed by a clinician in person?`,
+          body: (
+            <>
+              {pickOne("diagnosed_in_person", YES_NO)}
+              <div className="field-grid">
+                <label className="field">The year <small>(optional)</small><input name="diagnosis_year" type="number" min={1940} max={2100} /></label>
+              </div>
+            </>
+          ),
+        },
+        {
+          fields: ["on_bp_medicine", "bp_medicine_1", "bp_medicine_1_details", "bp_medicine_2", "bp_medicine_2_details", "last_bp_medicine_dose_on", "missed_doses_per_week", "ever_took_bp_medicine", "past_bp_medicine_details"],
+          title: "Do you take blood pressure medicine now?", hint: "A dose in the last 30 days counts. We'll ask for a photo of each pharmacy label (this sandbox sends a sample).",
+          body: (
+            <>
+              {pickOne("on_bp_medicine", YES_NO)}
+              <div className="field-grid">
+                <label className="field">If yes, which<select name="bp_medicine_1" defaultValue=""><option value="">Choose</option>{HTN_MEDICINES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+                <label className="field">Its strength, how you take it, and for how long<input name="bp_medicine_1_details" maxLength={500} /></label>
+                <label className="field">A second one <small>(optional)</small><select name="bp_medicine_2" defaultValue=""><option value="">None</option>{HTN_MEDICINES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+                <label className="field">The second one&rsquo;s strength and how you take it<input name="bp_medicine_2_details" maxLength={500} /></label>
+                <label className="field">Your last dose<input name="last_bp_medicine_dose_on" type="date" /></label>
+                <label className="field">Doses missed in a typical week<input name="missed_doses_per_week" type="number" min={0} max={14} defaultValue="0" /></label>
+              </div>
+              <div className="field-grid">
+                <label className="field">If no: ever taken one?<select name="ever_took_bp_medicine" defaultValue="no">{YES_NO.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+                <label className="field wide">If so, which, when you stopped, and why<input name="past_bp_medicine_details" maxLength={500} /></label>
+              </div>
+            </>
+          ),
+        },
+        {
+          fields: ["bp_cuff_type", "bp_cuff_model", "bp_cuff_validated"], title: "About your home blood pressure cuff",
+          hint: "An automatic cuff that goes on your upper arm. A wrist or finger cuff isn't accurate enough.",
+          body: (
+            <div className="field-grid">
+              <label className="field">Where it goes<select name="bp_cuff_type" defaultValue="upper_arm">{HTN_CUFF_TYPES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+              <label className="field">Brand and model<input name="bp_cuff_model" maxLength={200} defaultValue="Omron Platinum BP5450" required /></label>
+              <label className="field">Listed at validatebp.org?<select name="bp_cuff_validated" defaultValue="yes">{HTN_CUFF_VALIDATED.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+            </div>
+          ),
+        },
+        {
+          fields: ["home_bp_readings", "high_reading_recheck"], title: "Your home readings",
+          hint: "Seated, after 5 minutes of rest: 2 readings a minute apart, in the morning before medicine and in the evening. At least 12 readings over 3 days, all from the last 2 weeks. This sandbox fills in a sample log.",
+          body: (
+            <div className="field-grid">
+              <label className="field wide">One reading per line: date, time, pressure <small>(like 2026-11-20 07:30 132/84)</small><textarea name="home_bp_readings" rows={8} defaultValue={sampleReadings()} required /></label>
+              <label className="field wide">If any reading was 180/120 or higher: rest 5 minutes, measure again, and enter it here <small>(same format)</small><input name="high_reading_recheck" maxLength={40} /></label>
+            </div>
+          ),
+        },
+        { fields: HTN_SCREENING_STOPS.map(([n]) => n), checklist: HTN_SCREENING_STOPS, title: "Do any of these apply?", hint: "If any do, this program isn't safe for you here. Chest pain, shortness of breath or one-sided weakness right now: call 911. Select all that apply.", body: null },
+        { fields: PREGNANCY_QUESTIONS.map(([n]) => n), checklist: PREGNANCY_QUESTIONS, title: "Do any of these apply?", hint: "Select all that apply.", body: null },
+        { fields: HTN_SCREENING_MEDICINES.map(([n]) => n), checklist: HTN_SCREENING_MEDICINES, title: "And any of these?", hint: "These decide which medicines are safe for you. Select all that apply.", body: null },
+        { fields: HTN_FLAGS.map(([n]) => n), checklist: HTN_FLAGS, title: "Any of these?", hint: "Select all that apply.", body: null },
+        {
+          fields: ["could_become_pregnant", "contraception", "contraception_other"], title: "Could you become pregnant?",
+          hint: "Some blood pressure medicines aren't safe in pregnancy. If yes or not sure, pick your contraception.",
+          body: (
+            <>
+              {pickOne("could_become_pregnant", HTN_COULD_BECOME_PREGNANT)}
+              {pickSome("contraception", HTN_CONTRACEPTION)}
+              <div className="field-grid">
+                <label className="field wide">If something else, which <small>(optional)</small><input name="contraception_other" maxLength={500} /></label>
+              </div>
+            </>
+          ),
+        },
+        {
+          fields: ["alcohol_drinks_per_week", "current_medications", "allergies"], title: "Last few questions",
+          hint: "We'll order your labs: a basic metabolic panel and a urine test.",
+          body: (
+            <div className="field-grid">
+              <label className="field">Alcoholic drinks in a typical week<input name="alcohol_drinks_per_week" type="number" min={0} max={100} defaultValue="2" required /></label>
+              {medicinesText("Medicines and supplements, including any NSAIDs or potassium")}
             </div>
           ),
         },

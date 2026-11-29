@@ -33,6 +33,7 @@ import {
 } from "../intake/pink-eye";
 import { TRT_FLAGS, TRT_HISTORY, TRT_SCREENING_MEDICINES, TRT_SCREENING_STOPS } from "../intake/trt";
 import { HRT_FLAGS, HRT_HISTORY, HRT_SCREENING_MEDICINES, HRT_SCREENING_STOPS } from "../intake/hrt";
+import { HTN_FLAGS, HTN_SCREENING_MEDICINES, HTN_SCREENING_STOPS, parseReadings, sampleReadings } from "../intake/hypertension";
 
 const no = (...lists: readonly (readonly (readonly [string, string])[])[]) =>
   Object.fromEntries(lists.flat().map(([name]) => [name, false]));
@@ -411,6 +412,22 @@ const SAMPLE_DERM_INTAKE: Record<string, Record<string, unknown>> = {
     blood_pressure_diastolic: 74,
     blood_pressure_measured_on: recentDate(30),
     blood_pressure_setting: "pharmacy",
+    current_medications: [],
+    allergies: [],
+  },
+  // Diagnosed in person, not on medicine, a validated upper-arm cuff and a
+  // home log of 12 readings over the last 6 days.
+  hypertension: {
+    ...no(HTN_SCREENING_STOPS, PREGNANCY_QUESTIONS, HTN_SCREENING_MEDICINES, HTN_FLAGS),
+    diagnosed_in_person: true,
+    on_bp_medicine: false,
+    ever_took_bp_medicine: false,
+    bp_cuff_type: "upper_arm",
+    bp_cuff_model: "Omron Platinum BP5450",
+    bp_cuff_validated: "yes",
+    home_bp_readings: parseReadings(sampleReadings()).readings,
+    could_become_pregnant: "no",
+    alcohol_drinks_per_week: 2,
     current_medications: [],
     allergies: [],
   },

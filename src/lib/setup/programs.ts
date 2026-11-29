@@ -177,6 +177,12 @@ export const PROGRAMS: Program[] = [
     supported: true,
     asks: "what they want treated and how bad it is, periods and bleeding, contraception, hard stops, pregnancy, breast cancer risk and the last mammogram, height and weight, a recent blood pressure reading, and current medicines and allergies",
   },
+  {
+    key: "hypertension",
+    label: "Hypertension",
+    supported: true,
+    asks: "how the high blood pressure was diagnosed, current medicines with a pharmacy label photo each, the home cuff and a two-week home blood pressure log, hard stops, pregnancy and contraception, medicine safety, other conditions, and current medicines and allergies",
+  },
 ];
 
 /**

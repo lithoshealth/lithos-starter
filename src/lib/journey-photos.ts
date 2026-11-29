@@ -30,7 +30,11 @@ export async function attachSamplePhotos(
   const glp1 = GLP1_PROGRAMS.includes(program);
   const prescription = glp1 && (data.glp1_ever_used === true || data.already_on_glp1 === true);
   const giClearance = glp1 && data.ibd_diagnosis === true;
-  if (photos.length === 0 && !clearance && !approval && !prescription && !giClearance) return intake;
+  // Hypertension: a photo of each current blood pressure medicine's pharmacy label.
+  const labels = program === "hypertension"
+    ? (["bp_medicine_1", "bp_medicine_2"] as const).filter((field) => typeof data[field] === "string")
+    : [];
+  if (photos.length === 0 && !clearance && !approval && !prescription && !giClearance && labels.length === 0) return intake;
   const client = getLithosClient();
   const ids = await Promise.all(photos.map(async (photo) => [photo.field, await uploadFile(client, await sampleImage(photo.sample), key(`upload-${photo.field}`))] as const));
   if (clearance) {
@@ -48,6 +52,10 @@ export async function attachSamplePhotos(
   if (giClearance) {
     const letter = samplePdf("sample-gi-clearance.pdf", "Sample GI clearance: synthetic patient, Lithos sandbox only");
     ids.push(["gi_clearance_upload_id", await uploadFile(client, letter, key("upload-gi-clearance"))]);
+  }
+  for (const field of labels) {
+    const label = samplePdf(`sample-${field}-label.pdf`, "Sample pharmacy label: synthetic patient, Lithos sandbox only");
+    ids.push([`${field}_label_upload_id`, await uploadFile(client, label, key(`upload-${field}-label`))]);
   }
   return { ...data, ...Object.fromEntries(ids) };
 }

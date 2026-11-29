@@ -45,6 +45,7 @@ import { TRT_FLAGS, TRT_HISTORY, TRT_SCREENING_MEDICINES, TRT_SCREENING_STOPS } 
 import {
   HRT_FLAGS, HRT_HISTORY, HRT_SCREENING_MEDICINES, HRT_SCREENING_STOPS, HRT_VAGINAL_SAFETY,
 } from "./hrt";
+import { HTN_FLAGS, HTN_SCREENING_MEDICINES, HTN_SCREENING_STOPS } from "./hypertension";
 import {
   B12_SCREENING_ABSORPTION, B12_SCREENING_HEALTH, GLUTATHIONE_SCREENING, NAD_SCREENING, OXYTOCIN_SCREENING_HEALTH,
   OXYTOCIN_SCREENING_MENTAL, OXYTOCIN_SUICIDE_SCREEN, SERMORELIN_SCREENING,
@@ -335,6 +336,24 @@ function hrt(data: Data): IntakeReview {
   };
 }
 
+function hypertension(data: Data): IntakeReview {
+  const readings = Array.isArray(data.home_bp_readings) ? data.home_bp_readings.map(String) : [];
+  const values = readings.map((r) => r.split(" ")[1]?.split("/").map(Number) ?? []).filter((v) => v.length === 2);
+  const average = values.length
+    ? `${Math.round(values.reduce((s, v) => s + v[0], 0) / values.length)}/${Math.round(values.reduce((s, v) => s + v[1], 0) / values.length)}`
+    : "—";
+  const medicines = [data.bp_medicine_1, data.bp_medicine_2].filter((m) => typeof m === "string").join(", ");
+  return {
+    facts: [
+      { label: "Diagnosed in person", value: data.diagnosed_in_person === true ? "Yes" : "No" },
+      { label: "Blood pressure medicine", value: medicines || "None" },
+      { label: "Home average", value: `${average} (${readings.length} readings)` },
+      { label: "Cuff", value: `${words(data, "bp_cuff_type")}, ${String(data.bp_cuff_model ?? "—")}` },
+    ],
+    flags: yesTo(data, [...HTN_SCREENING_STOPS, ...PREGNANCY_QUESTIONS, ...HTN_SCREENING_MEDICINES, ...HTN_FLAGS]),
+  };
+}
+
 export function reviewIntake(program: ProgramKey, data: Data): IntakeReview {
   switch (intakeKey(program)) {
     case "weight_management": return weight(data);
@@ -353,6 +372,7 @@ export function reviewIntake(program: ProgramKey, data: Data): IntakeReview {
     case "conjunctivitis": return pinkEye(data);
     case "testosterone_replacement": return trt(data);
     case "menopausal_hormone_therapy": return hrt(data);
+    case "hypertension": return hypertension(data);
     case "glp1_microdose":
     case "weight_management_low_dose": return glp1(data);
     case "nad_plus":
