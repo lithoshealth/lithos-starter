@@ -3,7 +3,7 @@
  * (which asks it) and the journey (which sends it). The field names are
  * Lithos's `menopausal_hormone_therapy` initial contract (the Intake Schemas
  * guide); keep them as they are. The questions follow the Menopausal Hormone
- * Therapy clinical protocol (v0.4, a draft). Lithos orders the labs; a blood
+ * Therapy clinical protocol (v0.5, a draft). Lithos orders the labs; a blood
  * pressure from the last 6 months is required. No photos.
  *
  * Client-safe: no server imports.
@@ -71,6 +71,9 @@ export const HRT_SCREENING_STOPS: Options = [
   ["past_endometrial_hyperplasia", "Endometrial hyperplasia, in the past"],
   ["estradiol_allergy", "An allergic reaction to estradiol"],
   ["severe_kidney_disease", "Severe kidney disease: dialysis, or stage 4 or 5 kidney disease or kidney failure"],
+  ["bleeding_after_sex", "Bleeding after sex"],
+  ["heavy_or_prolonged_bleeding", "Very heavy or long bleeding"],
+  ["bleeding_between_periods", "Bleeding between periods"],
 ];
 
 /** Each rules out one medicine. */
@@ -99,9 +102,6 @@ export const HRT_FLAGS: Options = [
 export const HRT_HISTORY: Options = [
   ["hysterectomy", "My uterus has been removed (hysterectomy)"],
   ["ovaries_removed", "Both my ovaries have been removed"],
-  ["bleeding_after_sex", "Bleeding after sex"],
-  ["heavy_or_prolonged_bleeding", "Very heavy or long bleeding"],
-  ["bleeding_between_periods", "Bleeding between periods"],
   ["family_breast_cancer", "A mother, sister or daughter with breast cancer"],
   ["family_ovarian_cancer", "A mother, sister or daughter with ovarian cancer"],
   ["brca_or_high_risk_gene", "A BRCA or other high-risk gene"],

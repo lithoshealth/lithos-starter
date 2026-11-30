@@ -19,7 +19,7 @@ const bp = { blood_pressure_systolic: "122", blood_pressure_diastolic: "78", blo
 const body = { height_ft: "5", height_in: "10", weight_lb: "180" };
 
 describe("parseUtiIntake", () => {
-  const answers = { bladder_symptoms: ["painful_urination", "bogus"], pelvic_pain: "none", symptoms_started_on: "2026-11-12", utis_last_6_months: "0", utis_last_12_months: "1", diabetes: "none" };
+  const answers = { bladder_symptoms: ["painful_urination", "bogus"], pelvic_pain: "none", symptoms_started_on: "2026-11-12", utis_last_6_months: "0", utis_last_12_months: "1", diabetes: "no" };
 
   it("builds Lithos's urinary_tract_infection intake, every yes/no sent", () => {
     const parsed = parseUtiIntake(read(answers, ["flank_pain"]));
@@ -28,6 +28,14 @@ describe("parseUtiIntake", () => {
       nausea: false, kidney_disease: false, utis_last_12_months: 1, current_medications: [], allergies: [],
     });
     expect(parsed.ok && "systemic_steroid_details" in parsed.value).toBe(false);
+  });
+
+  it("sends the HbA1c and its date only with diabetes", () => {
+    const parsed = parseUtiIntake(read({ ...answers, diabetes: "yes", hba1c_percent: "7.4", hba1c_measured_on: "2026-09-01" }));
+    expect(parsed.ok && parsed.value).toMatchObject({ diabetes: true, hba1c_percent: 7.4, hba1c_measured_on: "2026-09-01" });
+    const none = parseUtiIntake(read({ ...answers, hba1c_percent: "7.4" }));
+    expect(none.ok && "hba1c_percent" in none.value).toBe(false);
+    expect(pointers(parseUtiIntake(read({ ...answers, diabetes: "yes", hba1c_percent: "7.4" })))).toEqual(["hba1c_measured_on"]);
   });
 
   it("needs the steroid details only with steroids, and 12 months at least 6", () => {
@@ -49,7 +57,7 @@ describe("parseSinusitisIntake", () => {
 });
 
 describe("parsePinkEyeIntake", () => {
-  const answers = { affected_eyes: "right", symptoms_started_on: "2026-11-12", eye_discharge: "thick_pus", eye_pain: "none", light_sensitivity: "none" };
+  const answers = { affected_eyes: "right", symptoms_started_on: "2026-11-12", pink_eye_episodes_last_12_months: "1", eye_discharge: "thick_pus", eye_pain: "none", light_sensitivity: "none" };
 
   it("builds Lithos's conjunctivitis intake with no photos", () => {
     const parsed = parsePinkEyeIntake(read({ ...answers, treatments_tried: "Warm compresses" }));

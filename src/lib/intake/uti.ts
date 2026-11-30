@@ -3,17 +3,18 @@
  * (which asks it) and the journey (which sends it). The field names and values
  * are Lithos's `urinary_tract_infection` initial contract (the Intake Schemas
  * guide); keep them as they are. The questions follow the Uncomplicated UTI
- * clinical protocol (v1.3). No photos or labs; the optional temperature and
- * creatinine aren't asked here.
+ * clinical protocol (v1.4). No photos or labs; the optional temperature and
+ * kidney function result aren't asked here. The latest HbA1c is optional.
  *
  * Client-safe: no server imports.
  */
 
-import { DIABETES } from "./ringworm";
 import { PREGNANCY_QUESTIONS } from "./pregnancy";
-import { booleans, count, detailWhen, isoDate, lines, oneOf, picked, type Options, type Parsed, type Read, type FieldError } from "./shared";
+import { booleans, count, detailWhen, isoDate, lines, oneOf, picked, pointer, type Options, type Parsed, type Read, type FieldError } from "./shared";
 
-export { DIABETES, PREGNANCY_QUESTIONS };
+export { PREGNANCY_QUESTIONS };
+
+export const DIABETES: Options = [["yes", "Yes"], ["no", "No"]];
 
 export const UTI_SYMPTOMS: Options = [
   ["painful_urination", "Burning or pain when I pee"],
@@ -39,11 +40,10 @@ export const UTI_SCREENING_URGENT: Options = [
 /** Things that make it more than a simple bladder infection: each a hard stop. */
 export const UTI_SCREENING_URINARY: Options = [
   ["altered_urinary_anatomy", "My urinary tract has been reconstructed, or isn't native female anatomy"],
-  ["urinary_catheter", "I have a urinary catheter"],
-  ["kidney_stones", "Kidney stones"],
+  ["urinary_catheter", "I have a urinary catheter, or had one in the last 30 days"],
   ["urinary_blockage", "A known blockage in my urinary tract"],
   ["unable_to_urinate", "I can't pee"],
-  ["urologic_surgery", "Urologic surgery in the last 3 months"],
+  ["urologic_surgery", "Urologic surgery in the last 30 days"],
   ["recent_urinary_procedure", "A procedure on my bladder or urinary tract in the last 30 days, such as a cystoscopy"],
   ["heavy_blood_in_urine", "Heavy bleeding in my urine"],
   ["blood_clots_in_urine", "Blood clots in my urine"],
@@ -97,6 +97,17 @@ export function parseUtiIntake(read: Read): Parsed {
   const twelveMonths = count(read, "utis_last_12_months", errors, "Enter a number from 0 to 52.");
   if (twelveMonths < sixMonths) errors.push({ pointer: "/intake_form/data/utis_last_12_months", message: "The last 12 months include the last 6." });
 
+  // The latest HbA1c is optional, and goes only with diabetes, with its date.
+  const diabetes = oneOf(read, "diabetes", DIABETES, errors, "Pick whether you have diabetes.") === "yes";
+  const hba1c: Record<string, number | string> = {};
+  const percent = read.text("hba1c_percent").trim();
+  if (diabetes && percent) {
+    const value = Number(percent);
+    if (!Number.isFinite(value) || value < 3 || value > 20) errors.push({ pointer: pointer("hba1c_percent"), message: "Enter your HbA1c, from 3 to 20%." });
+    hba1c.hba1c_percent = value;
+    hba1c.hba1c_measured_on = isoDate(read, "hba1c_measured_on", errors, "Enter the date of your HbA1c.");
+  }
+
   const value = {
     ...booleans(read, UTI_SCREENING_URGENT, UTI_SCREENING_URINARY, PREGNANCY_QUESTIONS, UTI_SCREENING_MEDICINES, UTI_FLAGS, UTI_HISTORY),
     ...detailWhen(read, read.checked("systemic_steroids"), "systemic_steroid_details", errors, "Say why, for how long and what dose."),
@@ -105,7 +116,8 @@ export function parseUtiIntake(read: Read): Parsed {
     symptoms_started_on: isoDate(read, "symptoms_started_on", errors, "Enter the day your symptoms started."),
     utis_last_6_months: sixMonths,
     utis_last_12_months: twelveMonths,
-    diabetes: oneOf(read, "diabetes", DIABETES, errors, "Pick whether you have diabetes."),
+    diabetes,
+    ...hba1c,
     current_medications: lines(read.text("current_medications")),
     allergies: lines(read.text("allergies")),
   };

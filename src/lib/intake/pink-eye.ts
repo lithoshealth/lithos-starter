@@ -2,7 +2,7 @@
  * The pink eye intake, shared by the patient-facing intake (which asks it) and
  * the journey (which sends it). The field names are Lithos's `conjunctivitis`
  * initial contract (the Intake Schemas guide); keep them as they are. The
- * questions follow the Conjunctivitis clinical protocol (v1.3). Lithos takes an
+ * questions follow the Conjunctivitis clinical protocol (v1.4). Lithos takes an
  * optional photo of each eye; this sandbox sends none, since it has no sample
  * eye images and must never send a real person's. No labs.
  *
@@ -10,7 +10,7 @@
  */
 
 import { PREGNANCY_QUESTIONS } from "./pregnancy";
-import { booleans, detailWhen, isoDate, lines, oneOf, pointer, type Options, type Parsed, type Read, type FieldError } from "./shared";
+import { booleans, count, detailWhen, isoDate, lines, oneOf, pointer, type Options, type Parsed, type Read, type FieldError } from "./shared";
 
 export { PREGNANCY_QUESTIONS };
 
@@ -37,7 +37,6 @@ export const PINK_EYE_SCREENING_EYE: Options = [
   ["white_spot_on_eye", "A white spot on my eye"],
   ["blisters_near_eye", "Blisters on the skin near my eye"],
   ["rapidly_returning_heavy_pus", "Heavy pus that comes back quickly after wiping"],
-  ["recurring_pink_eye", "Pink eye that keeps coming back"],
   ["fever", "A temperature of 100.4°F (38°C) or higher"],
   ["weakened_immune_system", "A weakened immune system: chemotherapy, a transplant, or HIV with a low CD4 count"],
   ["severe_kidney_disease", "Severe kidney disease: dialysis, or stage 4 or 5 kidney disease or kidney failure"],
@@ -77,6 +76,9 @@ export function parsePinkEyeIntake(read: Read): Parsed {
     return { [detail]: yes(read, detail) };
   };
 
+  const episodes = count(read, "pink_eye_episodes_last_12_months", errors, "Enter a number from 1 to 52, counting this time.");
+  if (episodes < 1) errors.push({ pointer: pointer("pink_eye_episodes_last_12_months"), message: "Count this time too: 1 or more." });
+
   const value = {
     ...booleans(read, PINK_EYE_SCREENING_EMERGENCY, PINK_EYE_SCREENING_EYE, PREGNANCY_QUESTIONS, PINK_EYE_SCREENING_MEDICINES, PINK_EYE_HISTORY),
     ...paired("vision_change", "vision_change_clears_with_blinking", "Say whether it clears when you blink."),
@@ -84,6 +86,7 @@ export function parsePinkEyeIntake(read: Read): Parsed {
     ...detailWhen(read, read.checked("systemic_steroids"), "systemic_steroid_details", errors, "Say why, for how long and what dose."),
     affected_eyes: oneOf(read, "affected_eyes", AFFECTED_EYES, errors, "Pick which eye."),
     symptoms_started_on: isoDate(read, "symptoms_started_on", errors, "Enter the day it started."),
+    pink_eye_episodes_last_12_months: episodes,
     eye_discharge: oneOf(read, "eye_discharge", EYE_DISCHARGE, errors, "Pick the discharge."),
     eye_pain: oneOf(read, "eye_pain", EYE_PAIN, errors, "Pick how much it hurts."),
     light_sensitivity: oneOf(read, "light_sensitivity", LIGHT_SENSITIVITY, errors, "Pick whether light bothers your eyes."),

@@ -972,6 +972,16 @@ export function IntakeForm({ brandName, program, style }: { brandName: string; p
         { fields: UTI_HISTORY.map(([n]) => n), checklist: UTI_HISTORY, title: "Any of these?", hint: "Select all that apply.", body: null },
         { fields: ["diabetes"], autoAdvance: true, title: "Do you have diabetes?", body: pickOne("diabetes", UTI_DIABETES) },
         {
+          fields: ["hba1c_percent", "hba1c_measured_on"], title: "If you have diabetes: your latest HbA1c",
+          hint: "Optional. Leave it empty if you don't have diabetes or don't know it.",
+          body: (
+            <div className="field-grid">
+              <label className="field">HbA1c, % <small>(optional)</small><input name="hba1c_percent" type="number" min="3" max="20" step="0.1" /></label>
+              <label className="field">When it was measured<input name="hba1c_measured_on" type="date" /></label>
+            </div>
+          ),
+        },
+        {
           fields: ["systemic_steroid_details", "current_medications", "allergies"], title: "What do you take?",
           body: (
             <div className="field-grid">
@@ -1019,6 +1029,11 @@ export function IntakeForm({ brandName, program, style }: { brandName: string; p
         {
           fields: ["symptoms_started_on"], reply: "Since {symptoms_started_on}", title: "When did it start?",
           body: <div className="field-grid"><label className="field">Date<input name="symptoms_started_on" type="date" defaultValue={YESTERDAY} required /></label></div>,
+        },
+        {
+          fields: ["pink_eye_episodes_last_12_months"], reply: "{pink_eye_episodes_last_12_months} in 12 months", title: "How many times have you had pink eye in the last 12 months?",
+          hint: "Count this time too.",
+          body: <div className="field-grid"><label className="field">Times, counting this one<input name="pink_eye_episodes_last_12_months" type="number" min="1" max="52" step="1" defaultValue="1" required /></label></div>,
         },
         { fields: ["eye_discharge"], autoAdvance: true, title: "What's the discharge like?", body: pickOne("eye_discharge", EYE_DISCHARGE) },
         { fields: ["eye_pain"], autoAdvance: true, title: "How much does your eye hurt?", body: pickOne("eye_pain", EYE_PAIN) },

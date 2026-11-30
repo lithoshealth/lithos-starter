@@ -2,7 +2,7 @@
  * The sinusitis intake, shared by the patient-facing intake (which asks it)
  * and the journey (which sends it). The field names are Lithos's `sinusitis`
  * initial contract (the Intake Schemas guide); keep them as they are. The
- * questions follow the Acute Bacterial Sinusitis clinical protocol (v1.3). No
+ * questions follow the Acute Bacterial Sinusitis clinical protocol (v1.4). No
  * photos or labs; the optional temperature and creatinine aren't asked here.
  *
  * Client-safe: no server imports.
@@ -53,10 +53,6 @@ export const SINUS_SCREENING_MEDICINES: Options = [
   ["cephalosporin_allergy", "An allergy to a cephalosporin, such as cephalexin"],
   ["tetracycline_allergy", "An allergy to doxycycline, minocycline or another tetracycline"],
   ["acne_doxycycline_supply", "I have doxycycline for acne"],
-  ["clindamycin_allergy", "An allergy to clindamycin"],
-  ["c_difficile_history", "A C. difficile infection, ever"],
-  ["ibd_diagnosis", "Ulcerative colitis or Crohn's"],
-  ["antibiotic_associated_colitis", "Colitis, or severe diarrhea, after an antibiotic"],
 ];
 
 /** Sent to the clinician with the request. */
@@ -72,9 +68,11 @@ export const SINUS_FLAGS: Options = [
   ["allopurinol", "I take allopurinol"],
   ["possible_mononucleosis", "A sore throat with swollen glands and tiredness, or a recent mono diagnosis"],
   ["systemic_steroids", "I take steroid pills, or have had steroid injections"],
+  ["c_difficile_history", "A C. difficile infection, ever"],
 ];
 
 export const SINUS_HISTORY: Options = [
+  ["symptoms_getting_worse", "My symptoms are getting worse now"],
   ["worsened_after_improving", "I got better, then worse again"],
   ["antibiotic_last_month", "Any antibiotic in the last month"],
   ["antacid_or_mineral_supplement", "I take antacids, or iron, calcium, magnesium or zinc"],
