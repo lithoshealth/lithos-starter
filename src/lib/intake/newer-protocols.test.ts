@@ -78,7 +78,7 @@ describe("parseTrtIntake", () => {
     expect(parsed.ok && parsed.value).toMatchObject({
       symptoms: ["fatigue"], diabetes: true, prostate_cancer: false, current_testosterone_other_prescriber: false,
       severe_kidney_disease: false, sesame_oil_allergy: false, treatment_goals_description: "More energy",
-      height_cm: 178, blood_pressure_systolic: 122, blood_pressure_setting: "home", prior_testosterone_tests: [],
+      height_cm: 178, blood_pressure_systolic: 122, blood_pressure_setting: "home",
     });
   });
 

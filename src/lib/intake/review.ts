@@ -316,7 +316,6 @@ function trt(data: Data): IntakeReview {
       { label: "Goals", value: typeof data.treatment_goals_description === "string" ? data.treatment_goals_description : "—" },
       { label: "Height · weight", value: `${data.height_cm ?? "—"} cm · ${data.weight_kg ?? "—"} kg` },
       bloodPressure(data),
-      { label: "Prior testosterone tests", value: listed(data, "prior_testosterone_tests") },
     ],
     flags: yesTo(data, [...TRT_SCREENING_STOPS, ...TRT_SCREENING_MEDICINES, ...TRT_FLAGS, ...TRT_HISTORY]),
   };

@@ -385,7 +385,6 @@ const SAMPLE_DERM_INTAKE: Record<string, Record<string, unknown>> = {
     symptoms: ["low_libido", "fatigue"],
     condition_duration: "1_to_5_years",
     treatment_goals_description: "More energy and a better sex drive",
-    prior_testosterone_tests: [],
     prior_testosterone_treatment: [],
     height_cm: 178,
     weight_kg: 84,

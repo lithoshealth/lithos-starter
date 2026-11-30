@@ -118,7 +118,6 @@ export function parseTrtIntake(read: Read): Parsed {
     symptoms,
     condition_duration: oneOf(read, "condition_duration", DURATIONS, errors, "Pick how long you've had the symptoms."),
     treatment_goals_description: required(read, "treatment_goals_description", errors, "Say what you'd like from treatment."),
-    prior_testosterone_tests: lines(read.text("prior_testosterone_tests")),
     prior_testosterone_treatment: lines(read.text("prior_testosterone_treatment")),
     height_cm: heightCm,
     weight_kg: weightKg,
