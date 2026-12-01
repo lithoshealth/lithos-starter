@@ -43,7 +43,7 @@ export const HTN_SCREENING_STOPS: Options = [
   ["unlisted_bp_medicine", "I take a blood pressure medicine not in the list above"],
   ["heart_failure", "Heart failure"],
   ["coronary_artery_disease", "A heart attack, angina, a stent or bypass surgery"],
-  ["stroke_or_tia", "A stroke or mini-stroke (TIA)"],
+  ["past_stroke", "A stroke or mini-stroke (TIA)"],
   ["treated_heart_rhythm_problem", "A heart rhythm problem I'm treated for"],
   ["heart_valve_disease", "Heart valve disease"],
   ["aortic_aneurysm", "An aortic aneurysm"],
@@ -61,7 +61,8 @@ export const HTN_SCREENING_MEDICINES: Options = [
   ["angioedema_history", "Swelling of my face, lips, tongue or throat, ever"],
   ["sulfa_allergy", "An allergy to sulfa drugs"],
   ["lithium", "I take lithium"],
-  ["potassium_supplement_or_salt_substitute", "I take potassium or a salt substitute"],
+  ["potassium_supplement", "I take potassium supplements"],
+  ["salt_substitute", "I use a salt substitute"],
   ["potassium_sparing_medicine", "I take spironolactone, eplerenone, amiloride or triamterene"],
   ["regular_trimethoprim", "I take trimethoprim regularly"],
 ];
