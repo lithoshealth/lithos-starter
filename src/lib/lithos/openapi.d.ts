@@ -4,26 +4,6 @@
  */
 
 export interface paths {
-    "/v1/appointment_joins": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Resolve a patient join token
-         * @description Turns the token in a patient's join link into the visit and the partner identity the join page renders. **Unauthenticated by design** — the patient has no access token, so the join token is the whole credential, which is why it is opaque and is not the appointment id. It is a POST because of that: the token goes in the body, where it is kept out of access logs, rather than in a URL. Nothing is created — send it again as often as you need. The token is resolved against the `host` field, which the join page's server sets to the hostname the patient's browser asked it for. A partner's verified visit domain serves only that partner, the Lithos host serves every organization, and a host nobody owns serves nothing — so a token opened on the wrong domain is refused. Because the caller supplies both halves, this pairing is what stops a domain pointed at the join page from serving other partners' visits; it is not a second credential. Read it again before opening `patient_join.url` — the window is derived from the current time, so a cached response is a wrong one.
-         */
-        post: operations["resolveAppointmentJoin"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/v1/appointments/{appointment_id}/reschedule_slots": {
         parameters: {
             query?: never;
@@ -131,7 +111,7 @@ export interface paths {
         put?: never;
         /**
          * Reschedule an appointment
-         * @description Moves the visit to a time you hold from `GET /v1/appointments/{appointment_id}/reschedule_slots`. The response is the new appointment. The old one becomes `canceled` with `reason: rescheduled`, and `needs_appointment` stays `false`. If the move is refused, the original visit stays booked and the hold stays unused. The new appointment keeps the join link of the visit it replaces, in `patient_join.url`. `appointment.rescheduled` arrives when the new room is ready, and no `appointment.canceled` is sent for the old visit. Within your organization's cancellation notice, this returns `409 appointment.cancellation_window_closed`.
+         * @description Moves the visit to a time you hold from `GET /v1/appointments/{appointment_id}/reschedule_slots`. The response is the new appointment. The old one becomes `canceled` with `reason: rescheduled`, and `needs_appointment` stays `false`. If the move is refused, the original visit stays booked and the hold stays unused. The new appointment keeps the join link of the visit it replaces, in `patient_join.url`. `appointment.rescheduled` arrives when the new room is ready, and no `appointment.canceled` is sent for the old visit. Within your organization's cancellation notice, this returns `409 appointment.cancellation_window_closed`. From the old visit's `starts_at`, it returns `409 appointment.already_started`, even if your organization requires no notice: a visit that has started ends `completed`, `patient_no_show` or `clinician_no_show`.
          */
         post: operations["rescheduleAppointment"];
         delete?: never;
@@ -154,7 +134,7 @@ export interface paths {
         put?: never;
         /**
          * Cancel an appointment
-         * @description Cancels the visit. The appointment becomes `canceled` with `canceled_by: partner` and your `reason`. The encounter stays open and `needs_appointment` becomes `true`, so book again with `POST /v1/encounters/{encounter_id}/appointments`. To change the time instead, reschedule. Within your organization's cancellation notice, this returns `409 appointment.cancellation_window_closed`. A clinician can also cancel a visit, which then reads `canceled_by: clinician`.
+         * @description Cancels the visit. The appointment becomes `canceled` with `canceled_by: partner` and your `reason`. The encounter stays open and `needs_appointment` becomes `true`, so book again with `POST /v1/encounters/{encounter_id}/appointments`. To change the time instead, reschedule. Within your organization's cancellation notice, this returns `409 appointment.cancellation_window_closed`. From `starts_at`, it returns `409 appointment.already_started`, even if your organization requires no notice: a visit that has started ends `completed`, `patient_no_show` or `clinician_no_show`. A clinician can also cancel a visit, which then reads `canceled_by: clinician`. A retry with the same `Idempotency-Key` returns the canceled appointment.
          */
         post: operations["cancelAppointment"];
         delete?: never;
@@ -363,16 +343,29 @@ export interface paths {
          * Precheck an encounter
          * @description Call this endpoint before the patient starts intake to check whether Lithos would
          *     accept an encounter for this patient and care plan, and what the encounter would
-         *     require. Lithos uses the patient's state and the care plan's `category` and
-         *     `status` at the time of the call. Precheck again if the patient's address or
-         *     the care plan's status changes.
+         *     require. Lithos uses the patient's state, age, government insurance and sex,
+         *     and the care plan's protocol and status, at the time of the call. Precheck
+         *     again if the patient's address, date of birth or sex, or the care plan's
+         *     status changes, and again before an encounter created on a later day: a
+         *     birthday can move the patient out of the protocol's age range.
+         *
+         *     A patient outside the protocol's
+         *     [`patient_requirements`](#tag/protocols/GET/v1/protocols/{protocol}/intake)
+         *     fails with `patient.age_out_of_range` or `patient.sex_not_treated`. A patient
+         *     enrolled in Medicare, Medicaid or Tricare fails with
+         *     `patient.government_insurance`. Each rule the patient fails gives its own
+         *     reason, for an initial or a follow-up encounter.
          *
          *     A precheck that does not pass still returns `200`, with `passed: false`.
          *     Each entry in `reasons` has the same `code` that `POST /v1/encounters`
          *     would return for that refusal. Precheck only runs checks that do not need
          *     intake, so encounter creation can still fail validation. It does not check
-         *     insurance eligibility or make a clinical judgment; the reviewing clinician
+         *     insurance coverage or make a clinical judgment; the reviewing clinician
          *     decides whether the patient qualifies.
+         *
+         *     `requirements.labs` lists the lab tests the care plan needs before its next
+         *     encounter, and whether a recent enough result is on file for each. The
+         *     [Labs](#tag/labs-guide) guide covers how to send them.
          *
          *     Read `requirements.modality.value` to choose the next step:
          *
@@ -407,9 +400,15 @@ export interface paths {
         put?: never;
         /**
          * Create an encounter
-         * @description Creates a clinical encounter for a patient against a care plan. `intake_form.data` is validated against the schema for the care plan's category and encounter type — see the [Intake Schemas](#tag/intake-schemas) guide for the field shape per combination.
+         * @description Creates a clinical encounter for a patient against a care plan. `intake_form.data` is validated against the schema for the care plan's protocol and encounter type — see the [Intake Schemas](#tag/intake-schemas) guide for the field shape per combination.
+         *
+         *     The response includes `warnings` for answers that pass the Current version but fail a stricter Next version, and for answers accepted under an extension Lithos gave your organization. These warnings do not block creation.
          *
          *     `422 encounter.no_licensed_availability` means no Lithos clinician licensed in the patient's state can take the encounter right now, so nobody could review it. Nothing is created. Check that the patient's address is current. If it is, try again later, and contact your Lithos onboarding contact if it keeps happening.
+         *
+         *     `422 labs.required` means the care plan's lab policy needs lab results that are not on file yet, are too old, or that Lithos has not reviewed and accepted yet. It is the check `GET /v1/encounter_precheck` reports as the `labs.required` reason, with the same message, which names the tests. The error points at `/care_plan_id`. Its `meta.needed` lists each test still needed, as `[{ "test": "ldl_c", "earliest_collected_on": "2025-10-19" }]`: send a result for that test collected on or after that date. Nothing is created, and a `reservation_token` hold is left as it was.
+         *
+         *     `422 patient.age_out_of_range` and `422 patient.sex_not_treated` mean the patient's age today or `sex` is outside the protocol's [`patient_requirements`](#tag/protocols/GET/v1/protocols/{protocol}/intake). `422 patient.government_insurance` means the patient's `enrolled_in_government_insurance` is `true`, which every protocol rules out. They are the reasons `GET /v1/encounter_precheck` reports, with the same messages, for an initial or a follow-up encounter. The errors point at `/patient_id`. Nothing is created, and a `reservation_token` hold is left as it was.
          */
         post: operations["createEncounter"];
         delete?: never;
@@ -485,6 +484,26 @@ export interface paths {
          * @description Opens an inquiry on the patient's behalf with a first, patient-voiced message.
          */
         post: operations["createInquiry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/inquiries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List inquiries
+         * @description Cursor-paginated list of every inquiry in your organization, across patients, newest first. Summaries only — fetch one inquiry for its message thread. Filter with `awaiting=patient` for the inquiries waiting on you to relay a patient reply.
+         */
+        get: operations["listInquiries"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -583,6 +602,93 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/intakes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List intakes
+         * @description Cursor-paginated list of saved intakes in your organization, newest first. Filter by `patient_id` or `care_plan_id`.
+         */
+        get: operations["listIntakes"];
+        put?: never;
+        /**
+         * Save an intake
+         * @description Checks the answers against the intake schema for the care plan's protocol and `encounter_type`, and saves them. Send the returned `id` as `intake_id` on `POST /v1/encounters`. The response includes `warnings` for answers that pass the Current version but fail a stricter Next version, and for answers accepted under an extension Lithos gave your organization. These warnings do not block saving.
+         */
+        post: operations["createIntake"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/intakes/{intake_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lithos intake ID. */
+                intake_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Retrieve an intake
+         * @description Returns a single saved intake by Lithos ID.
+         */
+        get: operations["getIntake"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/invoices": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List invoices
+         * @description Lists the invoices Lithos sent your organization, newest first. Not paginated.
+         */
+        get: operations["listInvoices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/lab_panels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List lab panels
+         * @description Lists the lab panels you can pick for a patient, each at its latest version, ordered by name. A `slug` and `version` always name the same tests. Every organization sees the same panels. Not paginated.
+         */
+        get: operations["listLabPanels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/lab_requisitions": {
         parameters: {
             query?: never;
@@ -596,7 +702,15 @@ export interface paths {
          */
         get: operations["listLabRequisitions"];
         put?: never;
-        post?: never;
+        /**
+         * Create a lab requisition
+         * @description Creates a requisition for a care plan whose protocol needs labs. A Lithos clinician signs it at once, and `lab_requisition.issued` fires when its PDF is ready, as for a requisition ordered at an encounter.
+         *
+         *     Lithos picks the tests from the care plan's protocol, never from the patient's medications: the tests it requires before the initial encounter, then the ones it requires at follow-up once the initial encounter is completed. Set `include_optional_tests` to `true` to also order every test the protocol marks optional at that point; it is all or none. Lithos orders the tests through as few catalog items as it can. The response's `preset` is `protocol`, `protocol_tests` says which tests the protocol required and which optional ones were ordered, and `ordered_items[].test_codes` lists the tests each item reports.
+         *
+         *     Until Lithos sets up lab requisitions for the care plan's protocol, every request returns `422 lab_requisition.not_available`. You can ask as often as you need, for example when an unused requisition expires. Send an `Idempotency-Key` so a retry doesn't create a second one.
+         */
+        post: operations["createLabRequisition"];
         delete?: never;
         options?: never;
         head?: never;
@@ -649,6 +763,53 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/lab_results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List lab results
+         * @description Cursor-paginated list of lab results in your organization, newest `created_at` first. To match more than one test code, repeat the parameter: `?test=ldl_c&test=hba1c`.
+         */
+        get: operations["listLabResults"];
+        put?: never;
+        /**
+         * Send a lab result
+         * @description Send the lab files for one patient with `patient_id` and `upload_ids`; any other field is refused with `422`. Send every file of the result in this request, in reading order: a report split across PDFs, or several screenshots. Files can't be added or removed later; to add a missing page, send a new lab result. A file can hold several reports, from several labs and dates. Reserve each upload with `POST /v1/uploads` (any file it accepts) and PUT the bytes first. Each file becomes a patient document with category `lab_result`. `upload_id`, one file, still works in place of `upload_ids`; send one or the other. Lithos reads the tests and their collection dates off the files. The result is `processing`, with no `results`, until Lithos has reviewed it. Then `lab_result.ready` fires when Lithos has reviewed and accepted the lab results, or `lab_result.rejected` when it can't use them. A `ready` result doesn't change.
+         */
+        post: operations["createLabResult"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/lab_results/{lab_result_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lithos lab result ID. */
+                lab_result_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Get a lab result
+         * @description One lab result, with a freshly signed `document.download`.
+         */
+        get: operations["getLabResult"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/oauth2/token": {
         parameters: {
             query?: never;
@@ -678,7 +839,7 @@ export interface paths {
         };
         /**
          * List orders
-         * @description Cursor-paginated list of orders in your organization, ordered by `created_at` descending. Filter by `patient_id`, `encounter_id`, `status`, or `created_at` ranges. Multi-value filters repeat the parameter (e.g., `?status=processing&status=completed`).
+         * @description Cursor-paginated list of orders in your organization, ordered by `created_at` descending. Filter by `patient_id`, `encounter_id`, `status`, `fulfillment_status`, or `created_at` ranges. Multi-value filters repeat the parameter (e.g., `?status=processing&status=completed`).
          */
         get: operations["listOrders"];
         put?: never;
@@ -712,6 +873,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/organization": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get your organization
+         * @description Your organization and the settings Lithos keeps for it: the scheduling limits behind your sync visits, the protocols you can use with their intake validity, your join page domain and its DNS status, and the join page branding. Read-only. Lithos staff change these for you.
+         */
+        get: operations["getOrganization"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/patients": {
         parameters: {
             query?: never;
@@ -721,7 +902,7 @@ export interface paths {
         };
         /**
          * List patients
-         * @description Cursor-paginated list of your organization's patients, newest first. Supply `external_id` to look up a single patient by your own identifier — the response is still a list (with zero or one entry).
+         * @description Lists your organization's patients, newest first, with cursor pagination. Filter with `q` or `external_id`. If you send both, both must match.
          */
         get: operations["listPatients"];
         put?: never;
@@ -730,6 +911,26 @@ export interface paths {
          * @description Creates a patient under your organization and returns the full Patient resource.
          */
         post: operations["createPatient"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/patients/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Search patients
+         * @description Searches only your organization's patients, newest first. Send the search text in the JSON body so it stays out of URLs.
+         */
+        post: operations["searchPatients"];
         delete?: never;
         options?: never;
         head?: never;
@@ -849,6 +1050,179 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/intakes/validate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Validate an intake
+         * @description Check a patient’s answers before creating an encounter. Validation creates no encounter and incurs no charge.
+         *
+         *     ### What to send
+         *
+         *     - **`protocol`** — the protocol the answers are for.
+         *     - **`encounter_type`** — `initial` or `follow_up`.
+         *     - **`answers`** — the patient’s intake answers.
+         *     - **`protocol_version`** — the number returned with the questions your form uses. It is optional.
+         *     - **`care_plan_id` and `requested_treatments`**, when available — enable checks that need the patient’s record or requested medications.
+         *
+         *     To prepare for upcoming changes, add `?version=next`. This checks the next intake version, regardless of the `protocol_version` supplied.
+         *
+         *     ### Read the result
+         *
+         *     - **`protocol_version`** — the protocol version used to check the answers. Send the same number in the encounter’s `intake_form.protocol_version`. If you omit it, Lithos selects the newest accepted version the answers pass.
+         *     - **`warnings`** — accepted answers that need attention, including upcoming requirements and deadlines.
+         *     - **`ineligible_treatments`** — medications ruled out by the patient’s answers. A medication being ruled out does not necessarily make the patient ineligible for the whole protocol. Other medications may remain options for clinician review.
+         *     - **`not_checked`** — checks skipped because required context was missing.
+         *
+         *     ### Example: one hair-loss medication is ruled out
+         *
+         *     A patient requests hair-loss care and reports a finasteride allergy by sending `finasteride_allergy: true`.
+         *
+         *     - Finasteride is ruled out. Its catalog treatment appears in `ineligible_treatments` when it is among the treatments checked.
+         *     - That answer alone does not rule out oral minoxidil.
+         *     - Other answers and patient-record checks may rule out additional medications. The clinician still decides which treatment, if any, is appropriate.
+         *
+         *     Use each entry’s `catalog_treatment_id`, `code` and `pointer` to identify the medication ruled out, the reason and the answer involved. A `pointer` can be `null` when the reason is not tied to one answer.
+         *
+         *     ### Before you submit
+         *
+         *     - **Passing validation does not mean the patient is eligible.** Review the medications ruled out before creating a billable encounter. An empty `ineligible_treatments` list means the checks performed did not rule out a medication; it is not a prescribing approval.
+         *     - **Check `not_checked`.** Include the missing context and validate again to run those checks.
+         *     - **Use real uploads.** Validation checks upload ID format, but does not confirm that an upload exists or can be used.
+         *     - **Correct invalid answers.** A failed check returns `422` with errors pointing to the affected answers.
+         */
+        post: operations["validateIntake"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/protocols": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List protocols
+         * @description Lists the protocols available to your organization that have a current version. This is the same list that decides which protocols you can open a care plan in. Not paginated.
+         */
+        get: operations["listProtocols"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/protocols/{protocol}/intake": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Protocol slug, such as `sermorelin`. */
+                protocol: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * Retrieve intake questions
+         * @description Each intake has a **current intake version**: the questions in effect.
+         *
+         *     When upcoming changes are announced, a **next intake version** contains the updated questions and the date they take effect. Use it to prepare and test your form before that date.
+         *
+         *     - **Get questions for your form:** omit `version` to read the current intake version.
+         *     - **Prepare for upcoming changes:** send `version=next`.
+         *     - **Read a specific published version:** send its version number.
+         *
+         *     Each response includes `protocol_version`. Send it as `intake_form.protocol_version` with answers collected using those questions. The number is the same for initial and follow-up intakes. An older number stays accepted for an intake when no stricter change to that intake came after it.
+         *
+         *     Returns one published version's questions. Use the fields to build answers and the JSON Schema to validate them. Cache for at most five minutes, including numbered versions: the effective date can move later and `next` can change.
+         */
+        get: operations["getProtocolIntake"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandbox/connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Check your connection (sandbox)
+         * @description When your app first and last called the API with this organization's client credentials. Calls from the Lithos console, made as a signed-in user, are not counted. `last_api_call_at` is recorded to the minute, a few seconds after the call.
+         */
+        get: operations["sandboxGetConnection"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandbox/encounters/{encounter_id}/continue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The sync visit or Clinical Consult. */
+                encounter_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Continue into a protocol (sandbox)
+         * @description Simulates the clinician at a sync visit or Clinical Consult continuing into a protocol your organization opted into, to prescribe in the same sitting. Lithos opens the protocol's encounter on a new care plan, in review, with one `add` line whose medication the clinician picks at sign-off. It carries `continued_from_encounter_id`, and you get `encounter.created` and `encounter.in_review` for it. The visit's answers to questions the protocol asks under the same key are carried over; record the rest with `/answers`. Returns the new encounter. A visit still waiting for review is picked up first. The two are one encounter on your invoice.
+         */
+        post: operations["sandboxContinueIntoProtocol"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandbox/encounters/{encounter_id}/answers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The protocol's encounter continued from a visit or consult. */
+                encounter_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Record the patient's answers (sandbox)
+         * @description Simulates the clinician recording the patient's answers on a protocol's encounter continued from a visit or consult: the questions the protocol asks that the visit didn't answer. In production the clinician asks the patient live, or escalates and reads the reply. Answer each question by its key in the protocol's intake ([`GET /v1/protocols/{protocol}/intake`](#tag/protocols/GET/v1/protocols/{protocol}/intake)); a photo or document by `<name>_document_id`, a document already filed for the patient. Approving the encounter with `complete` is refused (`sandbox.completion_invalid`) while an answer the protocol requires is missing. A responded escalation is picked back up first. Returns the encounter.
+         */
+        post: operations["sandboxRecordContinuationAnswers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/sandbox/encounters/{encounter_id}/start_review": {
         parameters: {
             query?: never;
@@ -932,9 +1306,29 @@ export interface paths {
         put?: never;
         /**
          * Complete (sandbox)
-         * @description Simulates the clinician sign-off: `pending_review` or `in_review` → `completed`. An `escalated` encounter has to be resumed first. Scripts the per-line verdicts, the plan verdict, and any `lab_orders` the clinician signs with the completion (see the Sandbox overview for the full shape). Prescriptions are manually fulfilled — `order.created` fires but nothing reaches a pharmacy; a lab requisition is created already `approved` and fires `lab_requisition.issued` once its PDF is ready.
+         * @description Simulates the clinician sign-off: `pending_review` or `in_review` → `completed`. An `escalated` encounter has to be resumed first. Scripts the per-line verdicts, the plan verdict, any `lab_orders` the clinician signs with the completion, and any `stopped_treatments`: active treatments the encounter does not name that the clinician ends (see the Sandbox overview for the full shape). Prescriptions are manually fulfilled — `order.created` fires but nothing reaches a pharmacy; a lab requisition is created already `approved` and fires `lab_requisition.issued` once its PDF is ready.
          */
         post: operations["sandboxComplete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandbox/formulary/programs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add programs (sandbox)
+         * @description Adds the programs you name to your organization's formulary, each with its active treatments. Programs already there stay. Sandbox only.
+         */
+        post: operations["sandboxAddFormularyPrograms"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1001,9 +1395,55 @@ export interface paths {
         put?: never;
         /**
          * Close (sandbox)
-         * @description Simulates the care team closing the inquiry without resolving it: `status` → `closed`, with a `reason` and a `note`. The note comes back as `closed_note`. An encounter this inquiry was opened for, and still escalated, returns to `in_review` and fires `encounter.in_review`. Further replies are rejected.
+         * @description Simulates the care team closing the inquiry without resolving it: `status` → `closed`, with a `reason` and a `note`. The note comes back as `closed_note`. An encounter this inquiry was opened for, and still escalated, returns to `in_review` and fires `encounter.in_review`. Further replies are rejected. On an inquiry with an encounter in `references`, `needs_encounter` answers 422 `inquiry.related_to_encounter`.
          */
         post: operations["sandboxInquiryClose"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandbox/lab_results/{lab_result_id}/simulate_ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lithos lab result ID. */
+                lab_result_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Simulate a lab result becoming ready (sandbox)
+         * @description Stands in for Lithos reviewing and accepting a lab file: files the tests and accepts the result, `processing → ready`. Fires `lab_result.ready`. With no body, files an in-range sample for each test the patient's care plans need, collected today on your test clock.
+         */
+        post: operations["sandboxSimulateLabResultReady"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandbox/lab_results/{lab_result_id}/simulate_reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lithos lab result ID. */
+                lab_result_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Simulate a lab result being rejected (sandbox)
+         * @description Stands in for Lithos rejecting a lab file: `processing → rejected`, with the `rejection_reason` you choose. Fires `lab_result.rejected`.
+         */
+        post: operations["sandboxSimulateLabResultReject"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1024,7 +1464,7 @@ export interface paths {
         put?: never;
         /**
          * Start processing (sandbox)
-         * @description Simulates routing beginning, or a pharmacy handing the order back for rerouting: `pending`/`placed → processing`. Fires `order.processing`.
+         * @description Simulates routing beginning, or a pharmacy handing the order back for rerouting: `pending`/`placed → processing`. Fires `order.processing`. A reroute clears the test shipment `place` set.
          */
         post: operations["sandboxStartProcessing"];
         delete?: never;
@@ -1047,7 +1487,7 @@ export interface paths {
         put?: never;
         /**
          * Place (sandbox)
-         * @description Simulates a pharmacy accepting the order: `pending`/`processing → placed`. Fires `order.placed`.
+         * @description Simulates a pharmacy accepting the order: `pending`/`processing → placed`. Fires `order.placed`. When `fulfillment` is null, fills it: `filling` with a USPS test tracking number on a mail order, which fires `order.tracking_available`, and `ready` on a pickup order.
          */
         post: operations["sandboxPlaceOrder"];
         delete?: never;
@@ -1070,9 +1510,55 @@ export interface paths {
         put?: never;
         /**
          * Complete (sandbox)
-         * @description Simulates the pharmacy fulfilling the order: `pending`/`processing`/`placed → completed`. Fires `order.completed`.
+         * @description Simulates the pharmacy fulfilling the order: `pending`/`processing`/`placed → completed`. Fires `order.completed`. When `fulfillment` is null or the test shipment from `place` or `ship`, sets it to `delivered` with the USPS test tracking number on a mail order, which also fires `order.shipped` if `ship` did not. A pickup order keeps its `fulfillment` as it is (`ready` after `place`).
          */
         post: operations["sandboxCompleteOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandbox/orders/{order_id}/ship": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lithos order ID. */
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ship (sandbox)
+         * @description Simulates the pharmacy saying it shipped a `placed` or `completed` mail order. Fires `order.shipped`, once per order. When `fulfillment` is null or the test shipment from `place`, sets it to `shipped` with the USPS test tracking number. The order status does not change.
+         */
+        post: operations["sandboxShipOrder"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/sandbox/orders/{order_id}/deliver": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lithos order ID. */
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Deliver (sandbox)
+         * @description Simulates the pharmacy confirming delivery of a `placed` or `completed` mail order, and fires `order.delivered`, once per order. Also fires `order.shipped` if it has not fired. When `fulfillment` is null or the test shipment from `place` or `ship`, sets it to `delivered` with the USPS test tracking number. States no delivery time, so `fulfillment.delivered_at` stays null. The order status does not change: call `complete` to complete it.
+         */
+        post: operations["sandboxDeliverOrder"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1192,7 +1678,7 @@ export interface paths {
         put?: never;
         /**
          * Hold a slot
-         * @description Holds the time behind a `slot_token` until `expires_at`, and names the clinician. Use the `reservation_token` to create the encounter, book again, or reschedule, or release the hold. If the time was taken, this returns `409 slot.taken`; fetch times again. A hold made from `reschedule_slots` can only be used to move that visit.
+         * @description Holds the time behind a `slot_token` until `expires_at`, and names the clinician. Use the `reservation_token` to create the encounter, book again, or reschedule, or release the hold. If the time was taken, this returns `409 slot.taken`; fetch times again. A hold made from `reschedule_slots` can only be used to move that visit. A retry with the same `Idempotency-Key` returns the first hold.
          */
         post: operations["createSlotReservation"];
         delete?: never;
@@ -1238,7 +1724,7 @@ export interface paths {
         put?: never;
         /**
          * Extend a held slot
-         * @description Gives the hold one more hold time, counted from now, when payment or intake runs long. A hold can be extended once. The `reservation_token` stays the same; read the new `expires_at` from the response.
+         * @description Gives the hold one more hold time, counted from the request, when payment or intake runs long. A hold can be extended once. The `reservation_token` stays the same; read the new `expires_at` from the response. A retry with the same `Idempotency-Key` returns the extended hold.
          */
         post: operations["extendSlotReservation"];
         delete?: never;
@@ -1357,6 +1843,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/v1/webhook_endpoints/{id}/rotate_secret": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lithos webhook endpoint ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rotate a webhook endpoint's signing secret
+         * @description Replaces the endpoint's signing secret. Save the returned `signing_secret`; it is not shown again. For 24 hours, until `previous_signing_secret_expires_at`, deliveries are signed with both the old and the new secret. Before rotating, update your verifier to accept any matching `v1` signature. If the response is lost, retry with the same `Idempotency-Key` to get the same secret and expiry.
+         */
+        post: operations["rotateWebhookEndpointSecret"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/v1/webhook_endpoints/{id}/disable": {
         parameters: {
             query?: never;
@@ -1468,6 +1977,8 @@ export interface webhooks {
          *     receipt, fetch the encounter to discover the orders and prescriptions
          *     that were created — `GET /v1/encounters/{encounter_id}` returns
          *     the populated `orders[]` (each with embedded `prescriptions[]`).
+         *     Then fetch the care plan (`GET /v1/care_plans/{care_plan_id}`) for
+         *     its updated `treatments[]`.
          */
         post: operations["webhookEncounterCompleted"];
         delete?: never;
@@ -1487,9 +1998,14 @@ export interface webhooks {
         put?: never;
         /**
          * encounter.canceled
-         * @description Fires when a partner cancels an encounter via
-         *     `POST /v1/encounters/{id}/cancel`. Terminal — no orders or
-         *     prescriptions are created.
+         * @description Fires when an encounter is canceled. The payload contains the standard
+         *     event envelope with the encounter's ID in `resource_id`. Fetch
+         *     `GET /v1/encounters/{resource_id}` and read the encounter's
+         *     `cancellation_reason`. See the Encounter schema for the values.
+         *     Terminal — no orders or prescriptions are created. If it was
+         *     the care plan's initial encounter and a clinician had picked it up, the
+         *     plan returns to `pending_review` and `care_plan.pending_review` fires.
+         *     A follow-up leaves the plan as it is.
          */
         post: operations["webhookEncounterCanceled"];
         delete?: never;
@@ -1512,9 +2028,42 @@ export interface webhooks {
          * @description Fires when a CarePlan moves to `active` — the clinician
          *     marked the plan eligible when signing off on the first
          *     encounter. Fetch the plan to read the `treatments[]` it
-         *     now has.
+         *     now has. Later encounters can change the treatments without
+         *     this event, so fetch the plan after each `encounter.completed`.
          */
         post: operations["webhookCarePlanActive"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "care_plan.pending_review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * care_plan.pending_review
+         * @description Fires when a CarePlan returns from `in_review` to `pending_review`.
+         *     That happens when Lithos cancels the plan's initial encounter because
+         *     its live visit was missed or canceled and not rebooked by the
+         *     cancellation date (`cancellation_reason` `visit_not_booked` on the
+         *     encounter). The same applies when the Lithos care team cancels it during
+         *     the clinician's review (status `in_review`). Read the encounter's
+         *     `cancellation_reason` for why it was canceled.
+         *     A clinician had already picked that encounter up, which moved the plan
+         *     into review. The plan is not canceled: send a new
+         *     initial encounter on it with `POST /v1/encounters`. The clinician who
+         *     picked up the canceled encounter no longer holds the plan, so its
+         *     `clinician` is `null` until the new encounter is picked up.
+         *     `canceled_encounter_id` names the canceled encounter.
+         */
+        post: operations["webhookCarePlanPendingReview"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1533,7 +2082,8 @@ export interface webhooks {
         /**
          * care_plan.ineligible
          * @description Fires when a CarePlan moves to `ineligible` — the clinician
-         *     marked it ineligible at sign-off. Read `ineligibility_reason_code`
+         *     marked it ineligible at sign-off, on its first encounter or on
+         *     a follow-up to an `active` plan. Read `ineligibility_reason_code`
          *     (coded) and `clinician_notes` (free text) on the plan for the
          *     reason. Terminal.
          */
@@ -1555,14 +2105,62 @@ export interface webhooks {
         put?: never;
         /**
          * care_plan.refill_due
-         * @description Fires when a treatment on the plan is due for a refill.
-         *     Read the plan for the entries with `refill_status:
-         *     eligible`, then prompt the patient. Fires at most once per (plan, treatment, day),
-         *     so a plan with two treatments flipping on the same day
-         *     emits two events with the same `type` and `resource_id` —
-         *     dedupe on the event `id`, not on `(type, resource_id)`.
+         * @description Fires when a treatment on the plan is due for a refill, usually
+         *     within a minute of its `refill_due_at`. If a refill or switch is in
+         *     review at that time, it fires when the clinician signs off without a
+         *     new prescription.
+         *
+         *     Read the plan for the entries with `refill_status: eligible`, then
+         *     prompt the patient. A treatment gets one event per due date. A plan
+         *     with two due treatments sends two events with the same `type` and
+         *     `resource_id`, so dedupe on the event `id`, not on
+         *     `(type, resource_id)`.
          */
         post: operations["webhookCarePlanRefillDue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "care_plan.requirements_met": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * care_plan.requirements_met
+         * @description Fires when a lab result completes the lab requirements for the plan's
+         *     next encounter. Create the encounter with `POST /v1/encounters`. It
+         *     covers the lab results you provide, not clinician availability.
+         *
+         *     Lithos checks the requirements when it creates the event, not when it
+         *     delivers it. It isn't created if the plan can't take an encounter by
+         *     then, or if the results have become too old. The plan is judged on the
+         *     encounter it would take at that moment: its first encounter, or a
+         *     follow-up once it is active. A delayed or retried delivery can arrive
+         *     after the requirements stopped being met. Creating the encounter checks
+         *     them again and answers `422` with the code `labs.required`, so handle
+         *     that response.
+         *
+         *     Don't count on one event for each stretch of time the requirements stay
+         *     met. A newer result doesn't send it again while the results behind an
+         *     earlier event still count. Once those results are too old, a newer
+         *     result can send it again, even if other results kept the requirements
+         *     met in between.
+         *
+         *     It does not fire when requirements stop being met, for example when a
+         *     result gets too old. Creating a care plan doesn't send it, even when
+         *     the labs are already in. After you create a care plan, call
+         *     `GET /v1/encounter_precheck` to see what the next encounter needs. Call
+         *     it too when a plan can take an encounter again, and at
+         *     `care_plan.refill_due`.
+         */
+        post: operations["webhookCarePlanRequirementsMet"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1581,10 +2179,10 @@ export interface webhooks {
         /**
          * order.created
          * @description Fires when Lithos creates an order from a completed encounter.
-         *     Fires in the same sign-off as `encounter.completed`, alongside
-         *     `care_plan.active`; the three can arrive in any order. Fetch via
-         *     `GET /v1/orders/{order_id}` to read the pharmacy and embedded
-         *     prescriptions.
+         *     It often arrives before `encounter.completed` for the same
+         *     encounter, and the events from one sign-off can arrive in any
+         *     order. Fetch via `GET /v1/orders/{order_id}` to read the pharmacy
+         *     and embedded prescriptions.
          */
         post: operations["webhookOrderCreated"];
         delete?: never;
@@ -1629,10 +2227,84 @@ export interface webhooks {
          * order.placed
          * @description Fires when a pharmacy accepts the order into its queue. Fetch
          *     the order to read `pharmacy` and, as the pharmacy reports
-         *     progress, `fulfillment` (shipment status and tracking). May
-         *     fire again if a reroute lands the order at a new pharmacy.
+         *     progress, `fulfillment` (shipment status and tracking). May fire
+         *     again if a reroute lands the order at a new pharmacy.
          */
         post: operations["webhookOrderPlaced"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "order.tracking_available": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * order.tracking_available
+         * @description Fires when a tracking number becomes available for a mail order.
+         *     Fires once per distinct tracking number.
+         *
+         *     Fetch the order to read `fulfillment.carrier`,
+         *     `fulfillment.tracking_number`, and `fulfillment.tracking_url`.
+         *     Tracking availability does not confirm shipment.
+         */
+        post: operations["webhookOrderTrackingAvailable"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "order.shipped": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * order.shipped
+         * @description Fires when shipment of a mail order is confirmed by the pharmacy
+         *     or recorded by Lithos staff. Fires once per order.
+         *
+         *     Fetch the order to read `fulfillment`. Tracking may become
+         *     available before or after shipment confirmation.
+         */
+        post: operations["webhookOrderShipped"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "order.delivered": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * order.delivered
+         * @description Fires when delivery of a mail order is confirmed by the pharmacy or
+         *     recorded by Lithos staff. Fires once per order. It can fire after
+         *     `order.completed`.
+         *
+         *     Fetch the order for the latest details. Some pharmacies never report
+         *     delivery, so this event may never fire for an order.
+         */
+        post: operations["webhookOrderDelivered"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1650,8 +2322,10 @@ export interface webhooks {
         put?: never;
         /**
          * order.completed
-         * @description Fires when the patient has received the order — terminal happy
-         *     path. Fetch the order to read `completed_at`.
+         * @description Fires when the pharmacy reports fulfillment complete. Depending
+         *     on the pharmacy, this can mean shipped, delivered, or picked up.
+         *
+         *     Fetch the order to read `completed_at` and `fulfillment`.
          */
         post: operations["webhookOrderCompleted"];
         delete?: never;
@@ -1816,6 +2490,48 @@ export interface webhooks {
         patch?: never;
         trace?: never;
     };
+    "lab_result.ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * lab_result.ready
+         * @description Fires once per result. Fetch `GET /v1/lab_results/{resource_id}`
+         *     for its tests.
+         */
+        post: operations["webhookLabResultReady"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "lab_result.rejected": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * lab_result.rejected
+         * @description Fetch `GET /v1/lab_results/{resource_id}` for its `rejection_reason`,
+         *     then send a new report with a new upload.
+         */
+        post: operations["webhookLabResultRejected"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "encounter.abandoned": {
         parameters: {
             query?: never;
@@ -1835,9 +2551,13 @@ export interface webhooks {
          *     Book again with `POST /v1/encounters/{encounter_id}/appointments`, the
          *     same call you used the first time. That is the only thing that clears
          *     this: while the encounter stays unbooked the event fires again every
-         *     threshold window. You have one full threshold window from this event to
-         *     rebook; after that Lithos may cancel the encounter outright, which fires
-         *     `encounter.canceled`.
+         *     threshold window. If nothing is booked by `abandonment_cancelable_from`,
+         *     Lithos cancels the encounter and sends `encounter.canceled`. The
+         *     encounter's `cancellation_reason` is `visit_not_booked`. That date counts
+         *     from the missed or canceled visit, not from this event: a warning that reaches
+         *     you late, or not at all, does not move it, and it is the same date on
+         *     every repeat. By default it is 14 days after the visit, and the first
+         *     warning comes 3 days after it.
          *
          *     `abandoned_since` is when the encounter started owing the visit — when
          *     the last booking was canceled or first recorded as missed, not when this
@@ -1933,10 +2653,12 @@ export interface webhooks {
         /**
          * inquiry.closed
          * @description Fires when an inquiry is closed — by the care team (`duplicate`,
-         *     `cancelled`, `out_of_scope`, `other`) or automatically after the
-         *     patient is silent for 14 or more days (`auto_closed`). Read the
-         *     inquiry's `closed_reason` for which and `closed_note` for why.
-         *     Further replies are rejected.
+         *     `cancelled`, `out_of_scope`, `needs_encounter`, `other`) or
+         *     automatically after the patient is silent for 14 or more days
+         *     (`auto_closed`). Read the inquiry's `closed_reason` for which and
+         *     `closed_note` for why. `needs_encounter` means the question is a new
+         *     issue for a clinician to assess in a new encounter. Further replies
+         *     are rejected.
          */
         post: operations["webhookInquiryClosed"];
         delete?: never;
@@ -1961,7 +2683,8 @@ export interface webhooks {
          *     `GET /v1/appointments/{resource_id}`: `patient_join.url` is set from
          *     this point, and `patient_join.status` says when the patient may open it.
          *     Rebooking after a no-show or a cancellation fires it again for the new
-         *     appointment. A reschedule does not: its replacement fires
+         *     appointment, whether you booked it or the patient did on the Lithos
+         *     join page. A reschedule does not: its replacement fires
          *     `appointment.rescheduled` instead.
          *
          *     Two cases fire nothing. A booking canceled before its room was ready
@@ -1996,6 +2719,10 @@ export interface webhooks {
          *     No `appointment.canceled` fires for the replaced booking. The encounter
          *     never stopped having a visit, and its `needs_appointment` stays `false`
          *     throughout — there is nothing for the patient to rebook.
+         *
+         *     The replaced booking's `canceled_by` says who rescheduled it: `partner` for
+         *     your own call, `patient` when the patient rescheduled it on the Lithos join
+         *     page.
          *
          *     `previous_appointment_id` is always a booking you were sent an event
          *     for. A visit moved again before the first replacement's room was ready
@@ -2035,6 +2762,15 @@ export interface webhooks {
          *     `waiting_for_patient` says the clinician is, and `under_way` says both
          *     are. Someone leaving and rejoining does not fire it again, and does not
          *     move `status` back.
+         *
+         *     When the video room fails, the clinician can call the patient another
+         *     way, by phone or on another video app. Lithos cannot see that call, so
+         *     it fires when the clinician confirms the patient answered, not when
+         *     they choose the other app. A call that never reaches the patient fires
+         *     nothing, and the visit can end as `appointment.no_show` as any other.
+         *     While the clinician is still trying to reach the patient, `progress`
+         *     reads `waiting_for_patient`, and once the patient answers it reads
+         *     `under_way`.
          *
          *     Nothing fires for a visit the two never shared. A clinician who waits
          *     and a patient who never arrives ends as `appointment.no_show` with
@@ -2076,10 +2812,10 @@ export interface webhooks {
         /**
          * appointment.canceled
          * @description Fires when a booked visit is called off — by you through
-         *     `POST /v1/appointments/{id}/cancel`, by the clinician, or because you
-         *     canceled its encounter with `POST /v1/encounters/{encounter_id}/cancel`.
-         *     Fetch the appointment and read `canceled_by` for who, and `reason` for
-         *     why.
+         *     `POST /v1/appointments/{id}/cancel`, by the patient on the Lithos join
+         *     page, by the clinician, or because you canceled its encounter with
+         *     `POST /v1/encounters/{encounter_id}/cancel`. Fetch the appointment and
+         *     read `canceled_by` for who, and `reason` for why.
          *
          *     When only the visit was called off, `needs_appointment` is `true`: the
          *     encounter still owes a live visit. Offer the patient slots again and
@@ -2118,9 +2854,9 @@ export interface webhooks {
          *     clinician can now complete the encounter, which fires
          *     `encounter.completed` in its own right.
          *
-         *     An ops correction of a visit previously reported as a no-show fires this
-         *     too. When it does, treat it as replacing the earlier
-         *     `appointment.no_show` — the patient does not need to rebook after all.
+         *     If Lithos corrects a no-show that was sent to you, this event tells
+         *     you the visit happened. Update the result for the appointment and
+         *     reverse any no-show fee.
          */
         post: operations["webhookAppointmentCompleted"];
         delete?: never;
@@ -2142,10 +2878,9 @@ export interface webhooks {
          * appointment.no_show
          * @description Fires when the visit did not happen because somebody was absent —
          *     normally once the organization's grace window past `starts_at` has run
-         *     out, and also when an ops correction turns a visit previously reported
-         *     as completed into a no-show. In that second case it can arrive at any
-         *     time and bears no relation to the grace window; treat it as replacing
-         *     the earlier `appointment.completed`.
+         *     out, and also when Lithos corrects a visit previously reported as
+         *     completed, or changes which side missed it. Use the newest event for
+         *     the appointment and fetch its current status to see who was absent.
          *
          *     The clinician can also record a patient no-show before Lithos would
          *     record it on its own, once the visit has started, when they know the
@@ -2172,57 +2907,6 @@ export interface webhooks {
 }
 export interface components {
     schemas: {
-        /** @description A single error entry. `code` is the stable, dotted, lower-snake-case identifier partners match on; `message` is human-readable and may change; `source` points at the offending part of the request; `meta` carries structured context. */
-        Error: {
-            /**
-             * @description Stable, dotted, lower-snake-case error code. The contract.
-             * @example patient.consent_required
-             */
-            code: string;
-            /**
-             * @description Human-readable explanation. Informational — never branch on it.
-             * @example Field `telehealth_consented_at` is required to create a patient.
-             */
-            message: string;
-            /** @description Identifies the part of the request that caused the error. At most one of `pointer`, `parameter`, `header` is set. */
-            source?: {
-                /**
-                 * @description RFC 6901 JSON Pointer to the offending field in the request body.
-                 * @example /telehealth_consented_at
-                 */
-                pointer?: string;
-                /**
-                 * @description Name of the query parameter that caused the error, as you wrote it (`limit`, `created_at[gte]`). A query parameter the endpoint doesn't list returns `422 validation.failed` naming it here.
-                 * @example limit
-                 */
-                parameter?: string;
-                /**
-                 * @description Name of the request header that caused the error.
-                 * @example Authorization
-                 */
-                header?: string;
-            };
-            /** @description Structured context the partner can act on (conflicting resource IDs, the request_id, retry hints). */
-            meta?: {
-                [key: string]: unknown;
-            };
-        };
-        /** @description Every 4xx and 5xx response from the Lithos API uses this envelope, except a `400` or `401` from `POST /v1/oauth2/token`, which returns a standard OAuth 2.0 error (`error`, `error_description`). Validation failures emit one entry per failing field. */
-        ErrorResponse: {
-            errors: components["schemas"]["Error"][];
-        };
-        Pagination: {
-            /**
-             * @description Opaque cursor for the next page; `null` when `has_more` is `false`.
-             * @example eyJpZCI6ImVuY190ZXN0XzAxSFhFTjFBMkIzQzRENUU2RjdHOEg5SktNIn0
-             */
-            next_cursor: string | null;
-            /**
-             * @description True if more pages exist.
-             * @example true
-             */
-            has_more: boolean;
-        };
         Address: {
             /**
              * @description Street address line 1.
@@ -2246,6 +2930,484 @@ export interface components {
              * @example 94103
              */
             postal_code: string;
+        };
+        /** @description One live video visit on an encounter. Every booking is its own appointment: rebooking after a no-show, and rescheduling, both add a row rather than changing this one, so the encounter's history reads as what actually happened. */
+        Appointment: {
+            /**
+             * @description Lithos appointment identifier. Sandbox IDs include `_test_`.
+             * @example appt_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             */
+            id: string;
+            /**
+             * @description The encounter this visit belongs to.
+             * @example enc_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             */
+            encounter_id: string;
+            /**
+             * @description Where the visit got to. `scheduled` and `in_progress` are the two live values — an encounter has at most one booking in either — and `in_progress` means the room reported both sides in it at the same moment, which is when `appointment.started` fires. The rest are terminal: `completed` is the visit that happened, `patient_no_show` and `clinician_no_show` are the ones that did not, and `canceled` covers both a cancellation and a booking replaced by a reschedule. A visit that is `in_progress` cannot be canceled or rescheduled.
+             * @example scheduled
+             * @enum {string}
+             */
+            status: "scheduled" | "in_progress" | "completed" | "patient_no_show" | "clinician_no_show" | "canceled";
+            /**
+             * Format: date-time
+             * @description When the visit is booked to start (ISO-8601 UTC). Read `started_at` for when it actually began.
+             * @example 2026-09-10T15:00:00Z
+             */
+            starts_at: string;
+            /**
+             * Format: date-time
+             * @description When the visit is booked to end (ISO-8601 UTC). Always after `starts_at`. This is the booked end, not when the call actually finished.
+             * @example 2026-09-10T15:15:00Z
+             */
+            ends_at: string;
+            /**
+             * @description Which way the cancellation came in. Set when `status` is `canceled`; `null` otherwise. `partner`: through your integration, a call to cancel or reschedule. `patient`: the patient did it on the Lithos join page, which offers that when your organization sets no manage link. Your system took no part, so the webhook is how you hear about it. `clinician`: the clinician or Lithos operations called it off. `system`: Lithos closed a booking nobody acted on.
+             * @example null
+             * @enum {string|null}
+             */
+            canceled_by: "partner" | "patient" | "clinician" | "system" | null;
+            /**
+             * @description Why the visit was canceled — free text you sent, except on a booking a reschedule replaced, which reads `rescheduled`, and on a visit canceled because you canceled its encounter, which reads `encounter_canceled`. Test for a replacement with `rescheduled_to_id`, not with this field.
+             * @example null
+             */
+            reason: string | null;
+            /**
+             * @description The appointment that replaced this one. Set when a reschedule canceled it; `null` otherwise.
+             * @example null
+             */
+            rescheduled_to_id: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-09-08T11:04:22Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-09-08T11:04:22Z
+             */
+            updated_at: string;
+            /**
+             * Format: date-time
+             * @description Set when the visit moved to `in_progress`: the patient and the clinician were in the video room together, or the clinician confirmed they reached the patient outside it. The `appointment.started` webhook is sent for this moment. The event's own `created_at` is when Lithos wrote the event, which can be later. `starts_at` is when the visit is booked for; `started_at` is when it actually began. `null` until then. Kept after completion or any later result. Uses your organization's sandbox test clock when one is set, like `completed_at`.
+             * @example null
+             */
+            started_at: string | null;
+            /**
+             * Format: date-time
+             * @description The time Lithos recorded the visit as `completed`. The clinician marked it done, the room emptied after both people had joined and `closes_at` passed, or the visit ran too long. If Lithos corrects a no-show to `completed`, this is the time of the correction. `null` until the visit is completed.
+             * @example null
+             */
+            completed_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the visit was called a patient no-show (status `patient_no_show`). `null` otherwise.
+             * @example null
+             */
+            patient_no_show_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the visit was called a clinician no-show (status `clinician_no_show`). `null` otherwise.
+             * @example null
+             */
+            clinician_no_show_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the visit was canceled (status `canceled`). `null` otherwise.
+             * @example null
+             */
+            canceled_at: string | null;
+            /**
+             * Format: date-time
+             * @description The last moment this visit can still be canceled or rescheduled (ISO-8601 UTC): `starts_at` minus your organization's cancellation notice. Set while `status` is `scheduled` and your organization requires notice. After it, cancel, `reschedule_slots`, the reschedule hold and `reschedule` return `409 appointment.cancellation_window_closed`. A visit booked closer to its start than your notice comes back with a time already passed. It follows your current notice setting, so use your latest read. On a `scheduled` visit, `null` means no notice is required. Cancel and reschedule still stop at `starts_at` either way. Use `cancelable` to decide whether to show the buttons.
+             * @example 2026-09-10T11:00:00Z
+             */
+            cancellation_closes_at: string | null;
+            /**
+             * @description Whether you can cancel or reschedule this visit right now. `true` while `status` is `scheduled`, `cancellation_closes_at` has not passed (or your organization requires no notice), and `starts_at` has not been reached. When `false`, those calls return `409 appointment.not_scheduled` or `409 appointment.cancellation_window_closed`. From `starts_at`, they return `409 appointment.already_started`, even if your organization requires no notice. It is true as of the moment you read the appointment, and in sandbox it follows your test clock when one is set, so read the appointment again rather than relying on a stored value.
+             * @example true
+             */
+            cancelable: boolean;
+            /**
+             * @description What is happening to the visit right now, derived on every read from who
+             *     is in the video room. `not_started` — nobody has
+             *     arrived and `starts_at` has not passed. `due` — `starts_at` has passed,
+             *     nobody is in the room, and the patient has not arrived. `waiting_for_clinician` — the patient is in the room alone.
+             *     `waiting_for_patient` — the clinician is in the room alone. `under_way` —
+             *     both are in the room. `ended` — both sides joined and the room reported
+             *     the session ending, and the visit has no result yet. `presumed_ended` —
+             *     the patient was in the room (or the clinician started the visit by
+             *     hand), nothing ever reported the call ending, and
+             *     either everybody has left or the booking is far enough past its close
+             *     that no call could still be running (a full booking's length, and at
+             *     least 30 minutes, after the join window shuts). A visit reads this
+             *     only once it was due; a room emptied before `starts_at` is still
+             *     `not_started`. `settled` — `status` is terminal, so nothing is
+             *     happening; read `status` for what happened. A booking the patient never
+             *     joined reads neither ended value, even when the clinician waited in the
+             *     room for them: it is `waiting_for_patient` while the clinician is there
+             *     and `due` once they leave, until a no-show settles it.
+             *
+             *     `ended` and `presumed_ended` are two different pieces of evidence, not
+             *     two words for one. The first is the room telling us the call finished.
+             *     The second is the best reading of a visit the room never said that
+             *     about — either everybody has left, or enough time has passed that no
+             *     call could still be running. Treat it as "over, as far as we can
+             *     tell", not as an alarm: the common case is an ordinary visit whose two
+             *     people hung up before the room reported the session ending.
+             *
+             *     This is read from evidence Lithos has been SENT, not from a live look
+             *     into the room. Room events can arrive late, out of order, or not at
+             *     all, so treat this as the best available account rather than as the
+             *     state of the call this instant.
+             *
+             *     The two `waiting_` values are separate from `under_way` on purpose.
+             *     Somebody alone in a room is a different fact from a visit taking place,
+             *     and it is the one worth showing a patient.
+             * @example not_started
+             * @enum {string}
+             */
+            progress: "settled" | "ended" | "presumed_ended" | "under_way" | "waiting_for_clinician" | "waiting_for_patient" | "due" | "not_started";
+            /** @description The clinician taking the visit — the person the patient will meet on the call, carried across from the hold unchanged by booking. A name and a photo: enough to tell the patient who to expect, and not a description of the Lithos roster. */
+            clinician: components["schemas"]["ClinicianSummary"];
+            patient_join: components["schemas"]["AppointmentPatientJoin"];
+        };
+        /** @description Books the held slot as the encounter's visit. */
+        AppointmentBook: {
+            /**
+             * @description The `reservation_token` returned when you held the slot. The hold must still be active, and must have been taken for this encounter's patient and care plan.
+             * @example eyJyc3YiOiJyc3ZfdGVzdF8wMUhYUlMxQTJCM0M0RDVFNkY3RzhIOUpLTSJ9--0123456789abcdef
+             */
+            reservation_token: string;
+        };
+        /** @description Calls the visit off. */
+        AppointmentCancel: {
+            /**
+             * @description Why the visit is being called off. Stored as written and returned on the appointment's `reason`. `rescheduled` and `encounter_canceled` are reserved — they are what a booking replaced by a reschedule, and a visit canceled with its encounter, carry.
+             * @example Patient asked to cancel
+             */
+            reason: string;
+        };
+        /** @description An encounter's full visit history, newest first. */
+        AppointmentListResponse: {
+            data: components["schemas"]["Appointment"][];
+        };
+        /** @description Everything you need to drive a "Join visit" button. Re-read it before you open `url` — the window is checked again when the patient arrives. */
+        AppointmentPatientJoin: {
+            /**
+             * @description What the patient can do right now. `provisioning` — the room is being set up, so no window is quoted yet. `room_unavailable` — the room could not be set up: no window is quoted, and 10 minutes after booking it is still missing. Lithos is alerted and keeps trying, and the status moves on by itself once the room exists, so keep re-reading. Tell the patient there is a problem with the visit room rather than asking them to wait, and reschedule if it has not cleared by `starts_at`. `too_early` — the window has not opened. `joinable` — the patient may open `url` and wait for the clinician; this stays true past `closes_at` for a patient who arrived in time, and while the visit is `in_progress`. A patient arrived in time when they were waiting to be let in at `starts_at`, started waiting before `closes_at`, or were let in before it. One who stopped waiting before `starts_at` and did not come back did not. `closed` — the patient can no longer join: `closes_at` passed before they arrived, the booking ended, or the appointment has a result or was canceled.
+             * @example too_early
+             * @enum {string}
+             */
+            status: "provisioning" | "room_unavailable" | "too_early" | "joinable" | "closed";
+            /**
+             * Format: date-time
+             * @description When the patient may open `url`. This is `starts_at` minus your organization's join lead, which is 10 minutes unless Lithos has set a different one for you. `null` while `status` is `provisioning` or `room_unavailable`.
+             * @example 2026-09-10T14:50:00Z
+             */
+            opens_at: string | null;
+            /**
+             * Format: date-time
+             * @description The last moment the patient can start joining: your organization's grace period past `starts_at` (10 minutes unless Lithos has set a different one for you), however long the booking runs. A patient who has not arrived by then gets `closed` and is recorded as a no-show (see `status` for what arriving in time means). Once the patient has arrived in time, it is the end of the booking. For a visit that has started (`in_progress`), it is the latest the call can run before the room closes for good. Lithos may complete the visit earlier, from `ends_at` on, once nobody is still in the room, and the clinician can mark it done at any time. Once the visit has a result or was canceled, it is the same answer: the grace period for a patient who never arrived, the end of the booking for one who did. `null` while `status` is `provisioning` or `room_unavailable`.
+             * @example 2026-09-10T15:10:00Z
+             */
+            closes_at: string | null;
+            /**
+             * @description The page the patient opens to join. Set from the booking response on, even while `status` is `provisioning`, so you can send it to the patient straight away. Opened before the room is ready, the page says the visit is being set up and moves on by itself once it is. `null` once `status` is `closed`. A rescheduled visit keeps the link of the visit it replaced, so the link you already sent keeps working.
+             * @example https://patient.lithoshealth.com/j/jt_Zk3v9QbXo2LmP8sR4tYw6uNa1cHdEfGi
+             */
+            url: string | null;
+        };
+        /** @description Moves the visit to the slot you hold. */
+        AppointmentReschedule: {
+            /**
+             * @description The `reservation_token` returned when you held the NEW slot. The hold must still be active, and must have been taken for the same patient and care plan as the visit you are moving.
+             * @example eyJyc3YiOiJyc3ZfdGVzdF8wMUhYUlMxQTJCM0M0RDVFNkY3RzhIOUpLTSJ9--0123456789abcdef
+             */
+            reservation_token: string;
+        };
+        /** @description One bookable start. Which clinician would take the visit is not part of the contract; it travels inside `slot_token`. */
+        AppointmentSlot: {
+            /**
+             * Format: date-time
+             * @description When the visit would start, as an RFC 3339 timestamp in UTC.
+             * @example 2026-03-09T13:00:00Z
+             */
+            starts_at: string;
+            /**
+             * @description How long the visit runs, from the organization's appointment settings.
+             * @example 15
+             */
+            duration_minutes: number;
+            /**
+             * @description `true` on the slot at the start the visit already has, in the reschedule grid (`GET /v1/appointments/{appointment_id}/reschedule_slots`), so the patient can keep their time. `false` on every other slot, and always `false` in `GET /v1/appointment_slots`.
+             * @example false
+             */
+            current: boolean;
+            /**
+             * @description Opaque, short-lived handle for this start. Present it to reserve the slot. It cannot be read or edited, and it expires 10 minutes after it was issued, so fetch slots again rather than caching them.
+             * @example ZXhhbXBsZS1zbG90LXRva2Vu--c2ln
+             */
+            slot_token: string;
+        };
+        /** @description The times a patient may be offered for a live video visit, deduplicated by start and ordered soonest first. */
+        AppointmentSlotsResponse: {
+            /** @description Empty when nothing is bookable; `reason` then says why. */
+            slots: components["schemas"]["AppointmentSlot"][];
+            /**
+             * @description Why `slots` is empty; null whenever it is not. `no_licensed_availability`: no active clinician licensed in the patient's state and approved for the care plan's protocol keeps hours, so another range will not help. `no_slots_in_range`: someone qualifies, but nothing lands inside the range asked for; see `next_available`.
+             * @enum {string|null}
+             */
+            reason: "no_licensed_availability" | "no_slots_in_range" | null;
+            /**
+             * Format: date-time
+             * @description With `no_slots_in_range`, the first bookable start after `to` (ISO-8601 UTC), or null when the organization's booking horizon is reached first. Null in every other case.
+             */
+            next_available: string | null;
+        };
+        CarePlan: {
+            /** @example cpl_test_01HXEN1A2B3C4D5E6F7G8H9JKM */
+            id: string;
+            patient_id: string;
+            /**
+             * @deprecated
+             * @description **Deprecated:** read `protocol` instead.
+             * @example weight_management
+             */
+            category: string;
+            /**
+             * @description The care plan's protocol (e.g. `weight_management`, `lipid_pcsk9`). Set at creation. Every treatment in the plan belongs to this protocol. Read its intake questions with `GET /v1/protocols/{protocol}/intake`.
+             * @example weight_management
+             */
+            protocol: string;
+            /**
+             * @description Plans start in `pending_review`. The plan moves to `in_review` when a clinician starts reviewing its initial encounter, then to `active` (eligible) or `ineligible` (with a reason) at sign-off.
+             * @enum {string}
+             */
+            status: "pending_review" | "in_review" | "active" | "ineligible" | "canceled";
+            /** @description Free-text clinician note recorded at sign-off (e.g. why the plan was marked ineligible). Null when none. */
+            clinician_notes: string | null;
+            /**
+             * @description Coded reason the plan is ineligible. Only present when `status` is `ineligible`; omitted in every other state. Maps onto a FHIR `medicationrequest-status-reason` code where one exists. Free-text elaboration is in `clinician_notes`.
+             * @enum {string}
+             */
+            ineligibility_reason_code?: "clinical_contraindication" | "criteria_not_met" | "alternative_preferred" | "duplicate_therapy" | "not_available" | "other";
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+            /**
+             * Format: date-time
+             * @description The latest time the plan returned to `pending_review` because its initial encounter was canceled after its visit was not rebooked. The `care_plan.pending_review` webhook is sent for this moment. The event's own `created_at` is when Lithos wrote the event, which can be later. `null` until the first return, including on a plan created in `pending_review`. Kept after the plan moves on to `in_review`, `active`, `canceled` or another status. Replaced on the next return to `pending_review`. Uses wall clock time, like `active_at`, even when a sandbox test clock is set.
+             */
+            pending_review_at: string | null;
+            /**
+             * Format: date-time
+             * @description Set when the clinician declared the plan eligible at sign-off (`in_review` → `active`). Persists if a later follow-up moves the plan to `ineligible`. `null` on plans that were never activated.
+             */
+            active_at: string | null;
+            /**
+             * Format: date-time
+             * @description Set when the clinician declared the plan ineligible at sign-off. `null` unless `status` is `ineligible`.
+             */
+            ineligible_at: string | null;
+            /** @description The clinician who decided this plan. `null` until sign-off (while `pending_review` or `in_review`). */
+            clinician: components["schemas"]["Clinician"] | null;
+            /** @description One entry per treatment in the plan, including completed lines. */
+            treatments: components["schemas"]["CarePlanTreatmentEntry"][];
+        };
+        /** @description Request body for creating a CarePlan. Plans always start in `pending_review`. */
+        CarePlanCreate: {
+            patient_id: string;
+            /**
+             * @description The protocol to scope the plan to. Required unless `category` is sent. Must be one your organization carries treatments in; otherwise the request returns `protocol.unavailable`. Every treatment later added to the plan must belong to this protocol. Use a slug from `GET /v1/protocols`.
+             * @example weight_management
+             */
+            protocol?: string;
+            /**
+             * @deprecated
+             * @description **Deprecated:** send `protocol` instead. This is the older name for `protocol`, with the same meaning, and it stays accepted. If both are sent, they must be equal; otherwise the request returns `422 validation.failed`. An unavailable value sent only as `category` returns `category.unavailable`.
+             * @example weight_management
+             */
+            category?: string;
+        };
+        CarePlanListResponse: {
+            data: components["schemas"]["CarePlan"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** @description The owning CarePlan's current plan-level state, embedded on the encounter so the sign-off outcome is readable inline. The full plan (with `treatments[]`) is at `GET /v1/care_plans/{id}` via the encounter's `care_plan_id`. A live view, not a snapshot frozen at sign-off. */
+        CarePlanSummary: {
+            /**
+             * @description The plan's lifecycle status.
+             * @enum {string}
+             */
+            status: "pending_review" | "in_review" | "active" | "ineligible" | "canceled";
+            /**
+             * @deprecated
+             * @description **Deprecated:** read `protocol` instead.
+             * @example weight_management
+             */
+            category: string;
+            /**
+             * @description The care plan's protocol.
+             * @example weight_management
+             */
+            protocol: string;
+            /** @description Free-text clinician note recorded at sign-off. Null when none. */
+            clinician_notes: string | null;
+            /**
+             * @description Coded reason the plan is ineligible. Only present when `status` is `ineligible`; omitted in every other state.
+             * @enum {string}
+             */
+            ineligibility_reason_code?: "clinical_contraindication" | "criteria_not_met" | "alternative_preferred" | "duplicate_therapy" | "not_available" | "other";
+        };
+        /** @description A single treatment on a patient's CarePlan — the patient's line for one catalog treatment (`catalog_treatment_id`). This is what you read to track it and decide when to re-order: `GET /v1/care_plans/{id}` lists one entry per line in `treatments[]`, completed lines included, and each line's `refill_status` / `refill_due_at` tell you whether and when the patient is due for a refill. */
+        CarePlanTreatmentEntry: {
+            /** @description Stable identifier for the treatment. Persists across a switch (the line stays the same; `catalog_treatment_id` changes). */
+            treatment_id: string;
+            /** @description The catalog treatment the line is currently on — or was last on, for a completed line. */
+            catalog_treatment_id: string;
+            /** @description The dosage the line is on — paired with `catalog_treatment_id`, so a completed line still reports the dosage it was last on. */
+            dosage_id: string | null;
+            /**
+             * @description `active` while the line has an in-force Rx; `completed` once the line has ended.
+             * @enum {string}
+             */
+            status: "active" | "completed";
+            /** @description The line's active Prescription. `null` once the line is completed. */
+            current_prescription: components["schemas"]["Prescription"] | null;
+            /**
+             * @description `eligible` once `refill_due_at` has passed. `not_eligible` before that, and always for a completed treatment. `pending` while a refill or switch on this treatment is in review. `pending` can take up to a day to appear. See the Refills guide.
+             * @enum {string}
+             */
+            refill_status: "eligible" | "not_eligible" | "pending";
+            /**
+             * Format: date-time
+             * @description When the treatment can be refilled. Once it passes, `refill_status` reads `eligible` and you receive `care_plan.refill_due`. Set once the active prescription's order is placed: the order's `completed_at` (or `placed_at` until the pharmacy reports completion), plus the days supply, minus your organization's refill lead days.
+             */
+            refill_due_at: string | null;
+        };
+        /** @description The shape returned by `GET /v1/catalog_treatments` and `GET /v1/catalog_treatments/:id` — what `catalog_treatment_id` resolves to. Carries the underlying medication's brand, form, and packaging flattened inline, plus the full `dosages[]` ladder so you can display the titration schedule. */
+        CatalogTreatmentDetail: {
+            /** @example wegovy-auto-injector */
+            id: string;
+            /** @example Wegovy */
+            name: string;
+            /** @example Wegovy weight-management program. */
+            description: string;
+            /**
+             * @example active
+             * @enum {string}
+             */
+            status: "active" | "discontinued";
+            /**
+             * @description Brand name of the underlying medication. `null` for compounded or generic-only formulations.
+             * @example Wegovy
+             */
+            brand_name: string | null;
+            /**
+             * @description Dosage form / route of the underlying medication.
+             * @example subcutaneous_injection
+             * @enum {string}
+             */
+            form: "subcutaneous_injection" | "intramuscular_injection" | "oral_tablet" | "oral_capsule" | "topical_cream" | "topical_gel" | "topical_solution" | "sublingual_tablet" | "intranasal_spray" | "transdermal_patch" | "vaginal_insert" | "oral_granules" | "other";
+            /**
+             * @description SKU-level packaging of the underlying medication.
+             * @example prefilled_pen
+             * @enum {string}
+             */
+            presentation: "prefilled_pen" | "auto_injector" | "vial" | "multidose_pen" | "tablet" | "capsule" | "oral_solution" | "sublingual_tablet" | "cream" | "gel" | "solution" | "patch" | "prefilled_syringe" | "nasal_spray" | "sachet" | "other";
+            /**
+             * @description The protocols your organization offers this catalog treatment under. A care plan accepts only treatments whose `protocols` include its protocol. Send one of these as `protocol` when you create a care plan.
+             * @example [
+             *       "weight_management"
+             *     ]
+             */
+            protocols: string[];
+            /**
+             * @deprecated
+             * @description **Deprecated:** read `protocols` instead.
+             * @example [
+             *       "weight_management"
+             *     ]
+             */
+            categories: string[];
+            /** @description Strength rungs ordered starter-dose-first (lowest titration rung up to maintenance). Empty array if no dosages are catalogued yet for this catalog treatment. */
+            dosages: components["schemas"]["CatalogTreatmentDosage"][];
+            /** @description The fill lengths you can request, shortest first. Most catalog treatments list one fill length. Only fill lengths allowed by a protocol in the catalog treatment's `protocols` are listed. Send an entry's `id` as `requested_treatments[].fill_type_id`. */
+            fill_types: components["schemas"]["CatalogTreatmentFillType"][];
+        };
+        /** @description One strength rung in a catalog treatment's dosing ladder. The `default_*` fields are catalog templates the clinician may override per-Rx at completion — they default the Prescription, they don't constrain it. */
+        CatalogTreatmentDosage: {
+            /** @example dose_test_01HXDS1A2B3C4D5E6F7G8H9JKM */
+            id: string;
+            /**
+             * @description Strength label (e.g. `0.25mg`, `1mg`). Free-form per dose.
+             * @example 0.5mg
+             */
+            strength: string;
+            /**
+             * @description Catalog default amount dispensed per fill, counted in `quantity_unit`. May be fractional (e.g. `2.5` Milliliter).
+             * @example 1
+             */
+            default_quantity: number;
+            /**
+             * @description What one unit of the quantity is (pen, vial, milliliter, tablet…). One of the NCPDP SCRIPT quantity units of measure that US e-prescribing uses.
+             * @example Pen
+             * @enum {string}
+             */
+            quantity_unit: "Each" | "Milliliter" | "Gram" | "Applicator" | "Blister" | "Caplet" | "Capsule" | "Film" | "Gum" | "Implant" | "Insert" | "Kit" | "Lancet" | "Lozenge" | "Packet" | "Pad" | "Patch" | "Pen Needle" | "Ring" | "Sponge" | "Stick" | "Strip" | "Suppository" | "Swab" | "Tablet" | "Troche" | "Wafer" | "Carton" | "Pen" | "Syringe" | "Vial" | "Auto-injector" | "Tube" | "Bottle" | "Inhaler" | "Aerosol" | "Can" | "Spray" | "Drop";
+            /**
+             * @description Catalog default supply window in days.
+             * @example 28
+             */
+            default_days_supply: number;
+            /**
+             * @deprecated
+             * @description **Deprecated:** read `instructions` on the `Prescription` instead. A prescription's directions are the wording of the pharmacy that fills it, so they can differ from this catalog wording. This field stays in the response for compatibility.
+             * @example Inject 0.5mg subcutaneously once weekly.
+             */
+            default_instructions: string;
+            /**
+             * @description Patient-readable description of this dose / titration stage.
+             * @example Wegovy titration week 5-8.
+             */
+            description: string;
+        };
+        /** @description A fill length you can request for this catalog treatment, such as 8 weeks for eyelash growth. */
+        CatalogTreatmentFillType: {
+            /**
+             * @description The slug you send as `requested_treatments[].fill_type_id`.
+             * @example 8-week
+             */
+            id: string;
+            /** @example 8 weeks */
+            name: string;
+            /**
+             * @description The number of days one fill lasts.
+             * @example 56
+             */
+            days_supply: number;
+            /**
+             * @description The protocols that allow this fill length for the catalog treatment. Choose a fill length that includes your care plan's protocol.
+             * @example [
+             *       "eyelash_growth"
+             *     ]
+             */
+            protocols: string[];
+            /**
+             * @deprecated
+             * @description **Deprecated:** read `protocols` instead.
+             * @example [
+             *       "eyelash_growth"
+             *     ]
+             */
+            categories: string[];
+        };
+        /** @description Cursor-paginated page of catalog treatments available to the caller. */
+        CatalogTreatmentListResponse: {
+            data: components["schemas"]["CatalogTreatmentDetail"][];
+            pagination: components["schemas"]["Pagination"];
         };
         /** @description A licensed clinician on the Lithos network. Embedded on resources where clinician identity is part of the record. */
         Clinician: {
@@ -2286,105 +3448,1913 @@ export interface components {
              */
             profile_picture_url: string | null;
         };
-        /**
-         * @description A time zone US ZIP codes serve, as an IANA name: the states, Puerto Rico, the US Virgin Islands, the Pacific territories and the freely associated states. Lithos may add zones to this list, so treat a value you don't recognize as a plain IANA name.
-         * @example America/Chicago
-         * @enum {string}
-         */
-        PatientTimeZone: "America/Adak" | "America/Anchorage" | "America/Boise" | "America/Chicago" | "America/Denver" | "America/Detroit" | "America/Indiana/Indianapolis" | "America/Indiana/Knox" | "America/Indiana/Marengo" | "America/Indiana/Petersburg" | "America/Indiana/Tell_City" | "America/Indiana/Vevay" | "America/Indiana/Vincennes" | "America/Indiana/Winamac" | "America/Juneau" | "America/Kentucky/Louisville" | "America/Kentucky/Monticello" | "America/Los_Angeles" | "America/Menominee" | "America/Metlakatla" | "America/New_York" | "America/Nome" | "America/North_Dakota/Beulah" | "America/North_Dakota/Center" | "America/North_Dakota/New_Salem" | "America/Phoenix" | "America/Puerto_Rico" | "America/Sitka" | "America/St_Thomas" | "America/Yakutat" | "Pacific/Chuuk" | "Pacific/Guam" | "Pacific/Honolulu" | "Pacific/Kosrae" | "Pacific/Kwajalein" | "Pacific/Majuro" | "Pacific/Pago_Pago" | "Pacific/Palau" | "Pacific/Pohnpei" | "Pacific/Saipan" | "Pacific/Wake";
-        PatientCreate: {
+        Document: {
             /**
-             * @description Your own immutable identifier for this patient, unique within your organization. Optional. An empty string counts as no identifier and is stored as `null`.
-             * @example user_2718281828
+             * @description Lithos document ID. Sandbox IDs include `_test_`.
+             * @example doc_test_01HXDC1A2B3C4D5E6F7G8H9JKM
              */
-            external_id?: string;
+            id: string;
+            /**
+             * @description ID of the patient this document is attached to.
+             * @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ
+             */
+            patient_id: string;
+            category: components["schemas"]["DocumentCategory"];
+            /**
+             * @description Original filename, snapshot from the Upload.
+             * @example insurance-card-front.jpg
+             */
+            filename: string;
+            /** @example image/jpeg */
+            content_type: string;
+            /** @example 184320 */
+            byte_size: number;
+            /**
+             * @description Base64-encoded MD5, snapshot from the Upload.
+             * @example n4bQgYhMfWWaL+qgxVrQFA==
+             */
+            checksum: string;
+            /**
+             * @description Human-readable note supplied at creation. `null` if none.
+             * @example Insurance card front, captured during onboarding.
+             */
+            description: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-04-30T18:00:30Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-04-30T18:00:30Z
+             */
+            updated_at: string;
+            /**
+             * @description Discriminator; always `document`.
+             * @constant
+             */
+            object: "document";
+            download: components["schemas"]["DocumentDownload"];
+            /** @description The care-team member who attached the document. `null` when no person did — a file your own integration uploaded arrives over M2M, which carries no staff identity. */
+            uploaded_by: components["schemas"]["DocumentUploader"] | null;
+        };
+        /**
+         * @description Document intent.
+         * @example lab_result
+         */
+        DocumentCategory: string;
+        /** @description Redeem a previously-created Upload and attach the file to the patient in the URL. */
+        DocumentCreate: {
+            /**
+             * @description ID of the Upload returned from `POST /v1/uploads`. Single-use.
+             * @example upl_test_01HXNP1A2B3C4D5E6F7G8H9JKM
+             */
+            upload_id: string;
+            category: components["schemas"]["DocumentCategory"];
+            /**
+             * @description Optional human-readable note about the document. Send null or leave it out for none.
+             * @example Insurance card front, captured during onboarding.
+             */
+            description?: string | null;
+        };
+        /** @description A download envelope minted on every Document read. Don't cache — re-fetch the document when you need the file. */
+        DocumentDownload: {
+            /**
+             * Format: uri
+             * @description Presigned object-storage URL. `GET` to retrieve the file bytes.
+             * @example https://files.lithoshealth.com/documents/01HXDC1A2B3C4D5E6F7G8H9JKM?signature=...
+             */
+            url: string;
+            /**
+             * @description Always `GET`.
+             * @constant
+             */
+            method: "GET";
+            /**
+             * Format: date-time
+             * @description When `url` expires. Re-fetch the document for a new URL after it elapses.
+             * @example 2026-04-30T19:15:00Z
+             */
+            expires_at: string;
+        };
+        DocumentListResponse: {
+            data: components["schemas"]["Document"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** @description The care-team member who attached the document, named so it can be shown to the patient without a second lookup. */
+        DocumentUploader: {
+            /** @example staff_test_01HXNS1A2B3C4D5E6F7G8H9JKM */
+            id: string;
+            /** @example Jacob */
+            first_name: string;
+            /** @example Moore */
+            last_name: string;
+            /**
+             * @description Set when a clinician attached the document; `null` for the rest of the care team.
+             * @example MD
+             */
+            credentials: string | null;
+            /**
+             * @description Profile picture, `null` when none is set.
+             * @example https://workoscdn.com/images/v1/abc123
+             */
+            profile_picture_url: string | null;
+        };
+        Encounter: {
+            /**
+             * @description Lithos encounter identifier. Sandbox IDs include `_test_`.
+             * @example enc_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             */
+            id: string;
+            /** @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
+            patient_id: string;
+            /**
+             * @description The CarePlan this encounter advances. Required on every encounter.
+             * @example cpl_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             */
+            care_plan_id: string;
+            /**
+             * @description Whether this is the care plan's first encounter (`initial`), a `follow_up`, or a `treatment_change` that Lithos started.
+             * @example initial
+             * @enum {string}
+             */
+            encounter_type: "initial" | "follow_up" | "treatment_change";
+            /** @description Set on a `treatment_change` encounter. `null` on `initial` and `follow_up` encounters once Lithos has turned on treatment changes for your organization, and left out before. */
+            treatment_change?: components["schemas"]["EncounterTreatmentChange"] | null;
+            /**
+             * @description How the encounter is conducted. `sync` means the patient's state requires a live video visit at this stage of the care plan, and a completed appointment is needed before the encounter can complete. `async` is a store-and-forward review. Set when the encounter is created.
+             * @example async
+             * @enum {string}
+             */
+            modality: "async" | "sync";
+            /**
+             * @description Whether to offer the patient a time. A `sync` encounter is created with its first visit booked, so this is `true` when the most recent booking was canceled or missed. False on every `async` encounter, and false once the encounter itself is `canceled` or `completed` — a closed encounter can never take another visit, whatever its most recent booking says. Otherwise it reads the most recent booking only, so an open encounter whose visit already happened reads `true` again once a later booking is canceled — the visit that happened still counts, and the encounter can still complete.
+             * @example false
+             */
+            needs_appointment: boolean;
+            /** @description The most recent appointment for this encounter, in any status. `null` until one is booked. Read `patient_join` off it to drive the join button; the full history is at `GET /v1/encounters/{encounter_id}/appointments`. */
+            latest_appointment: components["schemas"]["Appointment"] | null;
+            /**
+             * @description Encounter status. Terminal states are `completed` (the clinician signed off the review) and `canceled`. `completed` does not imply the patient was approved for treatment — the clinical verdict is on the care plan.
+             * @example pending_review
+             * @enum {string}
+             */
+            status: "pending_review" | "in_review" | "escalated" | "completed" | "canceled";
+            /**
+             * @description Why the encounter is paused. Populated only when `status` is `escalated`; `null` otherwise.
+             * @example null
+             * @enum {string|null}
+             */
+            escalation_reason: "patient_information_required" | null;
+            /**
+             * @description Why the encounter was canceled. Populated only when `status` is `canceled`; `null` otherwise. `partner_requested`: you canceled it with `POST /v1/encounters/{encounter_id}/cancel`. `visit_not_booked`: Lithos canceled the encounter because a canceled or missed visit was not rebooked after the partner was notified through `encounter.abandoned`. `lithos_canceled`: the Lithos care team canceled the encounter during the clinician's review (status `in_review`), for example because the patient asked to stop. Ask Lithos support for the written reason. `test_submission`: the care team canceled it during that review because you sent it as a test. More values may be added.
+             * @example null
+             * @enum {string|null}
+             */
+            cancellation_reason: "partner_requested" | "visit_not_booked" | "lithos_canceled" | "test_submission" | null;
+            /**
+             * Format: date-time
+             * @example 2026-04-29T18:02:11Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-04-30T14:18:42Z
+             */
+            updated_at: string;
+            /**
+             * Format: date-time
+             * @description Time the encounter most recently entered `in_review`. Retained after the encounter moves on; read `status` for its current state. `null` if it has never entered this status or the historical time is unknown.
+             * @example 2026-04-29T19:10:05Z
+             */
+            in_review_at: string | null;
+            /**
+             * Format: date-time
+             * @description Time the encounter most recently entered `escalated`. Retained after the encounter moves on; read `status` for its current state. `null` if it has never entered this status or the historical time is unknown.
+             * @example null
+             */
+            escalated_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the clinician signed off the encounter (status `completed`). `null` otherwise, including when `canceled`.
+             * @example null
+             */
+            completed_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the encounter was canceled (status `canceled`). `null` otherwise.
+             * @example null
+             */
+            canceled_at: string | null;
+            intake_form: components["schemas"]["IntakeForm"];
+            care_plan: components["schemas"]["CarePlanSummary"];
+            /** @description The clinician this encounter belongs to. On a `sync` encounter the booking names them, so this is set as soon as the visit is booked — while `status` is still `pending_review` — and a reschedule to another clinician moves it. On an `async` encounter nothing books it, so it stays `null` until review starts. Either way it is the clinician who signs the encounter off. */
+            clinician: components["schemas"]["Clinician"] | null;
+            /**
+             * @description Whether the patient got the clinician they were already with. `kept` — that clinician reviewed it themselves. `not_kept` — somebody else did, so the patient dealt with a different person. Three things produce that: a colleague covered; the patient's clinician could no longer take them and this encounter was sent to a replacement instead; or nobody was licensed where the patient lives, so the encounter was open to anyone and `clinician` is `null`. All three are expected rather than failures, and none changes who the patient's clinician is. `null` — either nothing to keep, or nothing decided yet. Nothing to keep: a patient's first encounter, an organization with continuity of care switched off, or a `sync` encounter, whose clinician is settled when the visit is booked. Nothing decided yet: an encounter still awaiting review, which is the commonest reason you will see `null`. Read it with `status` to tell them apart. Recorded when the encounter is routed if the patient's clinician had already been replaced by then, and otherwise when the review is signed off. It describes what happened on THIS encounter, so reassigning the patient later cannot change it.
+             * @example null
+             * @enum {string|null}
+             */
+            continuity_of_care: "kept" | "not_kept" | null;
+            /**
+             * @description The clinician's next step, on a protocol that asks for no treatment (`sync_visit`, `clinical_consult`): always present there, `null` until the encounter is completed. Left out on every other protocol.
+             * @example null
+             */
+            next_step?: {
+                /**
+                 * @description `self_care`: handled at home, with the advice in `patient_message`. `start_protocol`: one of our protocols fits; `protocol` names it. `order_labs`: a test would change the next step; `lab_requisitions` lists the panel signed, and you get `lab_requisition.issued`. `video_visit`: a live visit would settle it. `in_person`: an exam, imaging or a procedure; `urgency` says how soon. `out_of_scope`: outside what Lithos treats; `patient_message` says who can help.
+                 * @enum {string}
+                 */
+                code: "self_care" | "start_protocol" | "order_labs" | "video_visit" | "in_person" | "out_of_scope";
+                /**
+                 * @description The protocol to start. Set only on `start_protocol`.
+                 * @example dermatophyte_infection
+                 */
+                protocol: string | null;
+                /**
+                 * @description How soon to be seen in person. Set only on `in_person`.
+                 * @enum {string|null}
+                 */
+                urgency: "routine" | "within_48_hours" | "urgent_care_today" | "er_now" | null;
+                /** @description The kind of clinician to see, in words. Only on `in_person`. */
+                specialty: string | null;
+                /** @description When to come back, if the clinician set it. */
+                follow_up_in_days: number | null;
+                /**
+                 * @description On `start_protocol`, the protocol's encounter when the clinician continued into it in the same sitting. You get `encounter.created` for it, and it names this one as `continued_from_encounter_id`.
+                 * @example null
+                 */
+                encounter_id: string | null;
+            } | null;
+            /**
+             * @description The sync visit or Clinical Consult this encounter was continued from: the clinician who made the diagnosis opened this protocol's encounter in the same sitting and prescribes on it. Lithos creates it, on a new care plan, and you get `encounter.created`. The two are one encounter on your invoice: the visit or consult is billed. Present only for an organization that opted into continuing a visit into a protocol; `null` on an encounter that wasn't.
+             * @example null
+             */
+            continued_from_encounter_id?: string | null;
+            /** @description The self-describing request lines: each carries its action, verdict `status`, and the treatment(s) a granted line produced. */
+            requested_treatments: components["schemas"]["RequestedTreatmentLine"][];
+            /** @description Fulfillment orders generated when the encounter is completed. Empty array (`[]`) until the encounter is completed. */
+            orders: components["schemas"]["Order"][];
+            /** @description Lab requisitions the clinician signed with this encounter. Empty (`[]`) until the encounter is completed. Each entry gets a `download` once its PDF is ready. */
+            lab_requisitions: components["schemas"]["LabRequisition"][];
+            /** @description The care-team message to relay to the patient, set when the clinician completes the encounter. `null` until the encounter is completed. */
+            patient_message: components["schemas"]["PatientMessage"] | null;
+        };
+        /** @description Request body for creating an encounter against a care plan. */
+        EncounterCreate: {
+            /**
+             * @description Patient this encounter belongs to.
+             * @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ
+             */
+            patient_id: string;
+            /**
+             * @description CarePlan this encounter belongs to.
+             * @example cpl_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             */
+            care_plan_id: string;
+            /** @description The patient's intake submission. */
+            intake_form: {
+                /** @description The patient's intake responses. Validated against the schema for the care plan's protocol and encounter type — see the Intake Schemas guide. */
+                data: {
+                    [key: string]: unknown;
+                };
+                /**
+                 * @description Optional protocol version the answers follow. The answers are checked against this version alone. It must be accepted for this care plan and encounter type. Older numbers stay accepted when no stricter change to this intake came after them, or your organization's extensions cover those changes. An unaccepted number returns `422 intake.version_not_accepted` at `/intake_form/protocol_version`, with `meta.accepted_protocol_versions` and, for an older version, `meta.uncovered_changes`. When left out, the newest accepted version the answers pass is used.
+                 * @example 2
+                 */
+                protocol_version?: number;
+            };
+            /**
+             * @description An intake saved for this care plan with `POST /v1/intakes`, used instead of `intake_form`. Refused with `422 intake.stale` once past its `expires_at`, `422 intake.encounter_type_mismatch` when saved for the other encounter type (`initial` or `follow_up`) than this encounter. It is accepted until its `expires_at`, with two exceptions. A stricter version newer than the version it was checked against takes effect. Or an extension it was accepted under ends or is revoked. In either case, the answers are checked again like inline answers sent without `protocol_version`, under the accepted versions and your organization's active extensions. The extension check applies even if the intake was saved after the stricter version took effect. A failure returns `422 intake_form.schema_invalid` with `source.pointer` at `/answers/<field>`. Collect the answers again and save a new intake. Each failing check is its own entry in `errors`. A refused request does not consume the intake; an unexpired intake without redeemed uploads can be used again after cancellation.
+             * @example int_test_01HXQN7K2M3N4P5Q6R7S8T9VWX
+             */
+            intake_id?: string;
+            /** @description Clinical requests to act on for this encounter, at least one. An encounter on a `pending_review` plan (the plan's first encounter) must contain only `add` items. Required, except on a protocol that asks for no treatment (`sync_visit`, `clinical_consult`), where it is left out: sending lines there is `422 requested_treatment.not_allowed`. */
+            requested_treatments?: components["schemas"]["RequestedTreatment"][];
+            /**
+             * @description Books the first visit in the same call. Required when the encounter would be `sync` (`422 reservation_token.required` without it), and refused on an `async` one. The `reservation_token` returned when you held the slot. The hold must still be active, and must have been taken for this `patient_id` and `care_plan_id`. With it, the `Idempotency-Key` header is required. If the booking is refused, no encounter is created: `slot.taken` or `slot_reservation.not_active` (409), `slot_reservation.encounter_mismatch` or `clinician.not_licensed_in_state` (422), `slot_reservation.rescheduling_mismatch` (422) for a hold taken to reschedule a visit, and `encounter.not_bookable` (422) when the encounter would be `async` and needs no visit. On success the encounter comes back with `latest_appointment` booked.
+             * @example eyJyc3YiOiJyc3ZfdGVzdF8wMUhYUlMxQTJCM0M0RDVFNkY3RzhIOUpLTSJ9--0123456789abcdef
+             */
+            reservation_token?: string;
+        };
+        /** @description The created encounter with a `warnings` array, which is often empty. Warnings appear only in create responses. */
+        EncounterCreateResponse: components["schemas"]["Encounter"] & {
+            /** @description One warning per change in the next version that the accepted answers do not meet, and one `intake.extension_in_use` per extension the answers were accepted under. An answer to a replaced question gets one warning. An answer that gets `intake.will_be_replaced` gets that warning alone because it has the deadline. Each other answer to a replaced question gets one `intake.deprecated`, whichever accepted version the answers use. This applies when replacements are sent too, are optional, or belong to the current version. Once the replacements are sent, `intake.deprecated` takes the place of `intake.will_be_replaced`. <!-- internal -->An encounter created with the `intake_id` of an intake accepted under an extension returns the warnings it was saved with while those extensions still apply and no stricter version requires a new check. Otherwise it returns the warnings from the new check. The saved intake stays usable until its `expires_at`, with two exceptions. A stricter version newer than the version it was checked against takes effect. Or an extension it was accepted under ends or is revoked. In either case, the answers are checked again under the versions accepted when the encounter is created and your organization's active extensions. An extension covering every unmet change keeps the intake usable until that extension ends.<!-- /internal --> Every create response includes this array. `POST /v1/intakes/validate` also includes it, including with `version=next`. It is empty when the answers meet the next version, no extension was needed, and no replaced question was answered. Warnings never block a request. Replaying the same request with the same `Idempotency-Key` returns the same warnings. */
+            warnings: components["schemas"]["IntakeWarning"][];
+        };
+        EncounterListResponse: {
+            data: components["schemas"]["Encounter"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** @description What `POST /v1/encounters` would say about an encounter for this patient on this care plan, and what the encounter would need. Only checks that need no intake are made here. This is not insurance eligibility, and not a clinical judgment: the reviewing clinician decides whether the patient qualifies. */
+        EncounterPrecheck: {
+            /**
+             * @description `true` when `reasons` is empty: `POST /v1/encounters` will not refuse the encounter on any of the reasons listed here. Your request can still fail validation, for example on the intake.
+             * @example true
+             */
+            passed: boolean;
+            /** @description Why `POST /v1/encounters` would refuse the encounter. Empty when `passed` is `true`. Each `code` is the code `POST /v1/encounters` refuses with. It is a list so more reasons can be added. The answer is for a create without a `reservation_token`: with a slot hold, the held clinician takes the visit even if they stopped taking new encounters while the hold stood. */
+            reasons: {
+                /**
+                 * @description `care_plan.not_encounterable`: the care plan is neither `pending_review` nor `active`, so it cannot take a new encounter. An `in_review` plan takes follow-ups once it is `active` (the `care_plan.active` webhook). An `ineligible` or `canceled` plan never will. `encounter.initial_already_exists`: the care plan already has its initial encounter. `encounter.follow_up_window_closed`: the protocol takes a follow-up only within 14 days of the first encounter, and that has passed. Create a new care plan with the full intake. `encounter.no_licensed_availability`: no Lithos clinician licensed in the patient's state and approved for the care plan's protocol can take the encounter right now, or, when it needs a live visit, none of them is taking visits. `labs.required`: the care plan's lab policy needs lab results that are not on file yet, or are too old. The message names the tests. `patient.age_out_of_range` and `patient.sex_not_treated`: the patient's age today or `sex` is outside the protocol's [`patient_requirements`](#tag/protocols/GET/v1/protocols/{protocol}/intake). `patient.government_insurance`: the patient's `enrolled_in_government_insurance` is `true`, which every protocol rules out. One reason for each rule the patient fails.
+                 * @example encounter.no_licensed_availability
+                 * @enum {string}
+                 */
+                code: "care_plan.not_encounterable" | "encounter.initial_already_exists" | "encounter.follow_up_window_closed" | "encounter.no_licensed_availability" | "labs.required" | "patient.age_out_of_range" | "patient.government_insurance" | "patient.sex_not_treated";
+                /**
+                 * @description A sentence for your developers and logs. Write your own text for the patient.
+                 * @example No Lithos clinician licensed in TX is taking encounters right now.
+                 */
+                message: string;
+            }[];
+            /** @description What the encounter would need. Set when the care plan can take a new encounter; `null` for `care_plan.not_encounterable` and `encounter.initial_already_exists` and `encounter.follow_up_window_closed`. */
+            requirements: components["schemas"]["EncounterRequirements"] | null;
+        };
+        /** @description What must be satisfied for an encounter on this patient and care plan. */
+        EncounterRequirements: {
+            modality: {
+                /**
+                 * @description How the encounter must be conducted. `sync` requires a live video visit. The encounter carries this value once created.
+                 * @example async
+                 * @enum {string}
+                 */
+                value: "async" | "sync";
+            };
+            /** @description Which lab results the care plan needs before its next encounter, and whether they are on file. Read for the care plan's current stage. Only `ready` lab results count, and any of the patient's results counts toward any of their care plans. */
+            labs: {
+                /**
+                 * @description Whether the care plan needs labs at this stage. When `false`, `required_tests` and `optional_tests` are empty and `satisfied` is `true`.
+                 * @example true
+                 */
+                required: boolean;
+                /**
+                 * @description Whether every entry in `required_tests` is `met`. `optional_tests` does not count. When `false`, the precheck fails with `labs.required`.
+                 * @example false
+                 */
+                satisfied: boolean;
+                /** @description One entry per required test, each a single analyte. Each must be `met` before the encounter can be created. */
+                required_tests: {
+                    /**
+                     * @description The Lithos test code, as `results[].test` on a lab result.
+                     * @example hba1c
+                     * @enum {string}
+                     */
+                    test: "total_cholesterol" | "ldl_c" | "hdl_c" | "triglycerides" | "apo_b" | "lipoprotein_a" | "hba1c" | "egfr" | "creatinine" | "alt" | "ast" | "creatine_kinase" | "tsh" | "glucose" | "bun" | "sodium" | "potassium" | "chloride" | "co2" | "calcium" | "albumin" | "total_protein" | "total_bilirubin" | "alp" | "hemoglobin" | "hematocrit" | "wbc" | "platelets" | "vitamin_d_25_oh" | "vitamin_b12" | "ferritin" | "free_t4" | "total_testosterone" | "free_testosterone" | "lh" | "fsh" | "prolactin" | "estradiol" | "hcg" | "shbg" | "psa" | "insulin" | "uric_acid" | "uacr";
+                    /**
+                     * @description The test's display name.
+                     * @example HbA1c
+                     */
+                    name: string;
+                    /**
+                     * @description `met`: a `ready` lab result reports this test with a number or a limit such as `<0.01`, collected on or after `earliest_collected_on`. `needed`: no such result was sent, or the newest one is too old.
+                     * @example needed
+                     * @enum {string}
+                     */
+                    status: "met" | "needed";
+                    /**
+                     * Format: date
+                     * @description A result counts when its `collected_on` is on or after this date.
+                     * @example 2025-10-14
+                     */
+                    earliest_collected_on: string;
+                    /**
+                     * @description The lab result Lithos is using, when the test is `met`.
+                     * @example null
+                     */
+                    lab_result_id: string | null;
+                    /**
+                     * Format: date
+                     * @description The last day that result counts, when the test is `met`. For a test in `required_tests`, create the encounter, and book a live visit, by this date.
+                     * @example null
+                     */
+                    valid_until: string | null;
+                }[];
+                /** @description One entry per optional test the care plan's protocol asks for at this stage, read the same way as `required_tests`. Send these results if the patient has them. They never block the encounter: `satisfied`, the `labs.required` refusal and `care_plan.requirements_met` read `required_tests` only. Empty when `required` is `false`. */
+                optional_tests: {
+                    /**
+                     * @description The Lithos test code, as `results[].test` on a lab result.
+                     * @example hba1c
+                     * @enum {string}
+                     */
+                    test: "total_cholesterol" | "ldl_c" | "hdl_c" | "triglycerides" | "apo_b" | "lipoprotein_a" | "hba1c" | "egfr" | "creatinine" | "alt" | "ast" | "creatine_kinase" | "tsh" | "glucose" | "bun" | "sodium" | "potassium" | "chloride" | "co2" | "calcium" | "albumin" | "total_protein" | "total_bilirubin" | "alp" | "hemoglobin" | "hematocrit" | "wbc" | "platelets" | "vitamin_d_25_oh" | "vitamin_b12" | "ferritin" | "free_t4" | "total_testosterone" | "free_testosterone" | "lh" | "fsh" | "prolactin" | "estradiol" | "hcg" | "shbg" | "psa" | "insulin" | "uric_acid" | "uacr";
+                    /**
+                     * @description The test's display name.
+                     * @example HbA1c
+                     */
+                    name: string;
+                    /**
+                     * @description `met`: a `ready` lab result reports this test with a number or a limit such as `<0.01`, collected on or after `earliest_collected_on`. `needed`: no such result was sent, or the newest one is too old.
+                     * @example needed
+                     * @enum {string}
+                     */
+                    status: "met" | "needed";
+                    /**
+                     * Format: date
+                     * @description A result counts when its `collected_on` is on or after this date.
+                     * @example 2025-10-14
+                     */
+                    earliest_collected_on: string;
+                    /**
+                     * @description The lab result Lithos is using, when the test is `met`.
+                     * @example null
+                     */
+                    lab_result_id: string | null;
+                    /**
+                     * Format: date
+                     * @description The last day that result counts, when the test is `met`. For a test in `required_tests`, create the encounter, and book a live visit, by this date.
+                     * @example null
+                     */
+                    valid_until: string | null;
+                }[];
+            };
+        };
+        /** @description Why Lithos started this treatment change, and which encounter it changes. */
+        EncounterTreatmentChange: {
+            /**
+             * @description `prescribing_error`: the prescription written on the original encounter was wrong. `pharmacy_problem`: the pharmacy could not fill it. `patient_request`: the patient asked for a change.
+             * @example prescribing_error
+             * @enum {string}
+             */
+            reason: "prescribing_error" | "pharmacy_problem" | "patient_request";
+            /**
+             * @description A note the Lithos care team wrote for you about this change.
+             * @example The dose on the last prescription was wrong. A physician is writing the right one.
+             */
+            note: string;
+            /**
+             * @description The encounter whose prescription this changes. Repeat changes to the same prescription name the same encounter.
+             * @example enc_test_01HXEN0A2B3C4D5E6F7G8H9JKM
+             */
+            original_encounter_id: string;
+        };
+        /** @description A single error entry. `code` is the stable, dotted, lower-snake-case identifier partners match on; `message` is human-readable and may change; `source` points at the offending part of the request; `meta` carries structured context. */
+        Error: {
+            /**
+             * @description Stable, dotted, lower-snake-case error code. The contract.
+             * @example patient.consent_required
+             */
+            code: string;
+            /**
+             * @description Human-readable explanation. Informational — never branch on it.
+             * @example Field `telehealth_consented_at` is required to create a patient.
+             */
+            message: string;
+            /** @description Identifies the part of the request that caused the error. At most one of `pointer`, `parameter`, `header` is set. */
+            source?: {
+                /**
+                 * @description RFC 6901 JSON Pointer to the offending field in the request body.
+                 * @example /telehealth_consented_at
+                 */
+                pointer?: string;
+                /**
+                 * @description Name of the query parameter that caused the error, as you wrote it (`limit`, `created_at[gte]`). A query parameter the endpoint doesn't list returns `422 validation.failed` naming it here.
+                 * @example limit
+                 */
+                parameter?: string;
+                /**
+                 * @description Name of the request header that caused the error.
+                 * @example Authorization
+                 */
+                header?: string;
+            };
+            /** @description Structured context the partner can act on (conflicting resource IDs, the request_id, retry hints). */
+            meta?: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description Every 4xx and 5xx response from the Lithos API uses this envelope, except a `400` or `401` from `POST /v1/oauth2/token`, which returns a standard OAuth 2.0 error (`error`, `error_description`). Validation failures emit one entry per failing field. */
+        ErrorResponse: {
+            errors: components["schemas"]["Error"][];
+        };
+        Inquiry: {
+            /** @example inq_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
+            id: string;
+            /** @constant */
+            object: "inquiry";
+            /** @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
+            patient_id: string;
+            /** @example Injection site question */
+            subject: string;
+            /**
+             * @description Collapsed lifecycle.
+             * @enum {string}
+             */
+            status: "open" | "resolved" | "closed";
+            /**
+             * @description Who owes the next move while open; null once terminal.
+             * @enum {string|null}
+             */
+            awaiting: "patient" | "staff" | null;
+            /** @description What the inquiry is about. Resolve each from the matching endpoint. */
+            references: components["schemas"]["InquiryReference"][];
+            /**
+             * @description Present only when `status` is `closed`. `needs_encounter` means the question is a new issue for a clinician to assess in a new encounter. See [Inquiries](#tag/inquiries).
+             * @enum {string}
+             */
+            closed_reason?: "auto_closed" | "duplicate" | "cancelled" | "out_of_scope" | "needs_encounter" | "other";
+            /**
+             * @description Why the inquiry was closed, in words, written for you to read and act on. Present only when `status` is `closed`.
+             * @example The patient should call the pharmacy directly about the delayed shipment.
+             */
+            closed_note?: string;
+            /**
+             * Format: date-time
+             * @example 2026-04-30T18:00:30Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-04-30T18:05:00Z
+             */
+            last_message_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the inquiry was resolved: the change `inquiry.resolved` reports. `null` unless `status` is `resolved`.
+             * @example null
+             */
+            resolved_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the inquiry was closed: the change `inquiry.closed` reports. `null` unless `status` is `closed`.
+             * @example null
+             */
+            closed_at: string | null;
+            /** @description The message thread (present on show + after a write). */
+            messages: components["schemas"]["InquiryMessage"][];
+        };
+        /** care-team sender */
+        InquiryCareTeamSender: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "care_team";
+            /** @example staff_test_01HXNS1A2B3C4D5E6F7G8H9JKM */
+            id: string;
+            /** @example Alana */
+            first_name: string | null;
+            /** @example Reyes */
+            last_name: string | null;
+            /**
+             * @description Always `null` — credentials belong to a clinician.
+             * @example null
+             */
+            credentials: null;
+            /**
+             * @description Profile picture, `null` when none is set.
+             * @example https://workoscdn.com/images/v1/abc123
+             */
+            profile_picture_url: string | null;
+        };
+        /** clinician sender */
+        InquiryClinicianSender: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "clinician";
+            /** @example staff_test_01HXNS1A2B3C4D5E6F7G8H9JKM */
+            id: string;
+            /** @example Alana */
+            first_name: string | null;
+            /** @example Reyes */
+            last_name: string | null;
+            /**
+             * @description Clinician credentials (e.g. `MD`).
+             * @example MD
+             */
+            credentials: string;
+            /**
+             * @description Profile picture, `null` when none is set.
+             * @example https://workoscdn.com/images/v1/abc123
+             */
+            profile_picture_url: string | null;
+        };
+        /** @description Close an inquiry with a reason and a note. */
+        InquiryClose: {
+            /**
+             * @description Use `needs_encounter` only on an inquiry with no encounter in `references`. Otherwise the API answers 422 `inquiry.related_to_encounter`.
+             * @example duplicate
+             * @enum {string}
+             */
+            reason: "duplicate" | "cancelled" | "out_of_scope" | "needs_encounter" | "other";
+            /**
+             * @description Why the inquiry is being closed, in the care team's own words. Surfaces as `closed_note`.
+             * @example Redirected to billing.
+             */
+            note: string;
+        };
+        /** @description Open an inquiry on the patient's behalf with a first (patient-voiced) message. */
+        InquiryCreate: {
+            /** @example Injection site question */
+            subject: string;
+            /** @description What the inquiry is about — set once when it opens. */
+            references?: components["schemas"]["InquiryReference"][];
+            message: {
+                /** @example Can I rotate injection sites? */
+                body: string;
+                /**
+                 * @description Files to attach to the message, by id. Each id is either a one-time upload to redeem (`upl_…`, from `POST /v1/uploads`) or an existing patient document to reattach as-is (`doc_…`). Uploads are redeemed into patient documents on attach, so an upload id is single-use. An upload attached this way becomes a patient Document with category `message_attachment`, listed with the patient's other documents; a reattached document keeps its category. On read, every attachment comes back as a full Document.
+                 * @example [
+                 *       "upl_test_01HXNP1A2B3C4D5E6F7G8H9JKM",
+                 *       "doc_test_01HXDC1A2B3C4D5E6F7G8H9JKM"
+                 *     ]
+                 */
+                attachments?: string[];
+            };
+        };
+        InquiryListResponse: {
+            data: components["schemas"]["InquirySummary"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        InquiryMessage: {
+            /** @example msg_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
+            id: string;
+            /** @constant */
+            object: "message";
+            /** @example Is it okay to rotate injection sites? */
+            body: string;
+            sender: components["schemas"]["InquirySender"];
+            attachments: components["schemas"]["Document"][];
+            /**
+             * Format: date-time
+             * @example 2026-04-30T18:00:30Z
+             */
+            created_at: string;
+        };
+        /** @description Relay a patient reply into an open inquiry. */
+        InquiryMessageCreate: {
+            /** @example Thanks — one more question. */
+            body: string;
+            /**
+             * @description Files to attach to the message, by id. Each id is either a one-time upload to redeem (`upl_…`, from `POST /v1/uploads`) or an existing patient document to reattach as-is (`doc_…`). Uploads are redeemed into patient documents on attach, so an upload id is single-use. An upload attached this way becomes a patient Document with category `message_attachment`, listed with the patient's other documents; a reattached document keeps its category. On read, every attachment comes back as a full Document.
+             * @example [
+             *       "upl_test_01HXNP1A2B3C4D5E6F7G8H9JKM",
+             *       "doc_test_01HXDC1A2B3C4D5E6F7G8H9JKM"
+             *     ]
+             */
+            attachments?: string[];
+        };
+        /** patient sender */
+        InquiryPatientSender: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            type: "patient";
+            /** @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
+            id: string;
+            /** @example Avery */
+            first_name: string;
+            /** @example Chen */
+            last_name: string;
+        };
+        /** @description A typed link to a resource the message is about. Resolve it from the matching endpoint. */
+        InquiryReference: {
+            /**
+             * @example encounter
+             * @enum {string}
+             */
+            type: "encounter" | "prescription" | "care_plan" | "order";
+            /**
+             * @description Public ID of the referenced resource.
+             * @example enc_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             */
+            id: string;
+        };
+        /** @description Who sent the message. Branch on `type`: a `clinician`/`care_team` member, or the `patient`. */
+        InquirySender: components["schemas"]["InquiryClinicianSender"] | components["schemas"]["InquiryCareTeamSender"] | components["schemas"]["InquiryPatientSender"];
+        InquirySummary: {
+            /** @example inq_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
+            id: string;
+            /** @constant */
+            object: "inquiry";
+            /** @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
+            patient_id: string;
+            /** @example Injection site question */
+            subject: string;
+            /**
+             * @description Collapsed lifecycle.
+             * @enum {string}
+             */
+            status: "open" | "resolved" | "closed";
+            /**
+             * @description Who owes the next move while open; null once terminal.
+             * @enum {string|null}
+             */
+            awaiting: "patient" | "staff" | null;
+            /** @description What the inquiry is about. Resolve each from the matching endpoint. */
+            references: components["schemas"]["InquiryReference"][];
+            /**
+             * @description Present only when `status` is `closed`. `needs_encounter` means the question is a new issue for a clinician to assess in a new encounter. See [Inquiries](#tag/inquiries).
+             * @enum {string}
+             */
+            closed_reason?: "auto_closed" | "duplicate" | "cancelled" | "out_of_scope" | "needs_encounter" | "other";
+            /**
+             * @description Why the inquiry was closed, in words, written for you to read and act on. Present only when `status` is `closed`.
+             * @example The patient should call the pharmacy directly about the delayed shipment.
+             */
+            closed_note?: string;
+            /**
+             * Format: date-time
+             * @example 2026-04-30T18:00:30Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-04-30T18:05:00Z
+             */
+            last_message_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the inquiry was resolved: the change `inquiry.resolved` reports. `null` unless `status` is `resolved`.
+             * @example null
+             */
+            resolved_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the inquiry was closed: the change `inquiry.closed` reports. `null` unless `status` is `closed`.
+             * @example null
+             */
+            closed_at: string | null;
+        };
+        /** @description A patient's medical insurance record. `status` is server-managed: every record is created `active`, and Lithos flips the previous active record to `inactive` (stamping `deactivated_at`) when a newer record is created for the same patient. */
+        Insurance: {
+            /**
+             * @description Lithos insurance identifier. Sandbox IDs include `_test_`.
+             * @example ins_test_01HXNS1A2B3C4D5E6F7G8H9JKM
+             */
+            id: string;
+            /**
+             * @description Patient this insurance covers.
+             * @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ
+             */
+            patient_id: string;
+            /**
+             * @description Lifecycle state. `active` is the patient's current coverage of record; `inactive` is a prior record replaced by a newer one. Server-managed — partners do not set or update this field.
+             * @example active
+             * @enum {string}
+             */
+            status: "active" | "inactive";
+            /**
+             * @description Insurance payer (carrier) name as printed on the card.
+             * @example Aetna
+             */
+            payer_name: string;
+            /**
+             * @description Plan or product name on the card. `null` when not provided.
+             * @example Aetna Choice POS II
+             */
+            plan_name: string | null;
+            /**
+             * @description Member identifier as printed on the card.
+             * @example W123456789
+             */
+            member_id: string;
+            /**
+             * @description Group number as printed on the card. `null` when not provided.
+             * @example 00123456
+             */
+            group_number: string | null;
+            /**
+             * Format: date
+             * @description Coverage start date as printed on the card. `null` when not provided.
+             * @example 2026-01-01
+             */
+            effective_from: string | null;
+            /**
+             * Format: date
+             * @description Coverage end date as printed on the card. `null` when not provided or open-ended.
+             * @example null
+             */
+            effective_until: string | null;
+            /**
+             * Format: date-time
+             * @description When this record was superseded by a newer insurance record for the same patient. `null` while `status` is `active`.
+             * @example null
+             */
+            deactivated_at: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-04-29T17:45:00Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-04-29T17:45:00Z
+             */
+            updated_at: string;
+            holder: components["schemas"]["InsuranceHolder"];
+            /** @description Fresh short-lived download envelope for the insurance card's front image. Re-minted on every `GET` — don't cache. `null` if no front image was supplied. */
+            insurance_card_front_image: components["schemas"]["DocumentDownload"] | null;
+            /** @description Fresh short-lived download envelope for the insurance card's back image. `null` if no back image was supplied. */
+            insurance_card_back_image: components["schemas"]["DocumentDownload"] | null;
+        };
+        /** @description Request body for creating an insurance record. Successful creation auto-deactivates the patient's previous `active` record. */
+        InsuranceCreate: {
+            /**
+             * @description Patient this insurance covers.
+             * @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ
+             */
+            patient_id: string;
+            /**
+             * @description Insurance payer (carrier) name as printed on the card.
+             * @example Aetna
+             */
+            payer_name: string;
+            /**
+             * @description Plan or product name on the card (e.g. `PPO 80/20`). Send `null` if absent.
+             * @example Aetna Choice POS II
+             */
+            plan_name?: string | null;
+            /**
+             * @description Member identifier as printed on the card. Format varies by payer (free-form).
+             * @example W123456789
+             */
+            member_id: string;
+            /**
+             * @description Group number as printed on the card. Send `null` if absent.
+             * @example 00123456
+             */
+            group_number?: string | null;
+            holder: components["schemas"]["InsuranceHolder"];
+            /**
+             * Format: date
+             * @description Coverage start date as printed on the card. As `YYYY-MM-DD`. Send `null` if absent.
+             * @example 2026-01-01
+             */
+            effective_from?: string | null;
+            /**
+             * Format: date
+             * @description Coverage end date as printed on the card. As `YYYY-MM-DD`. Send `null` if absent or open-ended.
+             * @example null
+             */
+            effective_until?: string | null;
+            /**
+             * @description Optional. Upload ID returned from `POST /v1/uploads` whose bytes become the insurance card's front image on this record. Single-use; validated against the declared checksum.
+             * @example upl_test_01HXNP1A2B3C4D5E6F7G8H9JKM
+             */
+            insurance_card_front_image_upload_id?: string;
+            /**
+             * @description Optional. Upload ID for the insurance card's back image. Same single-use semantics as the front image.
+             * @example upl_test_01HXNP2B3C4D5E6F7G8H9JKMNP
+             */
+            insurance_card_back_image_upload_id?: string;
+        };
+        /** @description The person whose name appears on the insurance card. When the patient is the policy holder, this matches the patient — but Lithos does not assume so; partners send the holder as printed on the card. `date_of_birth` is the holder's, not the patient's. */
+        InsuranceHolder: {
             /** @example Avery */
             first_name: string;
             /** @example Chen */
             last_name: string;
             /**
              * Format: date
-             * @description Calendar date. As `YYYY-MM-DD`. A day that does not exist returns 422 `validation.failed`.
+             * @description The holder's date of birth as printed on the card. As `YYYY-MM-DD`. `null` when not provided.
              * @example 1989-04-12
              */
-            date_of_birth: string;
+            date_of_birth?: string | null;
             /**
-             * @description Patient's sex assigned at birth.
-             * @example female
+             * @description The patient's relationship to the policy holder.
+             * @example self
              * @enum {string}
              */
-            sex: "female" | "male";
-            address: components["schemas"]["Address"];
-            /**
-             * Format: email
-             * @description Unique within your organization, ignoring case. An email that belongs to another of your patients returns `422 validation.failed` at `/email`.
-             * @example avery.chen@example.com
-             */
-            email: string;
-            /**
-             * @description E.164 phone number with leading `+` and country code.
-             * @example +14155550143
-             */
-            phone: string;
-            /**
-             * Format: date-time
-             * @description When the patient affirmed telehealth consent. ISO 8601 date-time with `Z` or an offset, for example `2026-09-22T14:30:00Z`.
-             * @example 2026-04-29T17:42:00Z
-             */
-            telehealth_consented_at: string;
-            /**
-             * Format: date-time
-             * @description When you verified the patient's identity at intake. ISO 8601 date-time with `Z` or an offset, for example `2026-09-22T14:30:00Z`.
-             * @example 2026-04-29T17:42:00Z
-             */
-            identity_verified_at: string;
-            /**
-             * @description Whether the patient attested to being enrolled in government insurance (Medicaid / Medicare / Tricare).
-             * @example false
-             */
-            enrolled_in_government_insurance: boolean;
-            /** @description The patient's US time zone, as an IANA name. Optional. Leave it out or send `null` and Lithos looks it up from `address.postal_code`, and again whenever the address changes. A zone you send stays through address changes. A name not in `PatientTimeZone` returns `422 validation.failed`. */
-            time_zone?: components["schemas"]["PatientTimeZone"] | null;
+            relationship: "self" | "spouse" | "parent" | "child" | "other";
         };
-        /** @description Partial update. Send only the fields you want to change. `external_id`, `identity_verified_at` and `enrolled_in_government_insurance` are set at creation and can't be changed: sending `external_id` returns `422 patient.immutable_field`, and the other two return `422 validation.failed`. */
-        PatientUpdate: {
-            /** @example Avery */
-            first_name?: string;
-            /** @example Chen */
-            last_name?: string;
+        InsuranceListResponse: {
+            data: components["schemas"]["Insurance"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** @description Intake answers saved before the encounter. Read-only: to change an answer, save a new intake. */
+        Intake: {
+            /**
+             * @description Lithos intake ID. Send it as `intake_id` on `POST /v1/encounters`.
+             * @example int_test_01HXQN7K2M3N4P5Q6R7S8T9VWX
+             */
+            id: string;
+            /**
+             * @description The care plan's patient.
+             * @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ
+             */
+            patient_id: string;
+            /**
+             * @description Care plan the intake is for.
+             * @example cpl_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             */
+            care_plan_id: string;
+            /**
+             * @description The encounter type the intake was saved for.
+             * @example initial
+             * @enum {string}
+             */
+            encounter_type: "initial" | "follow_up";
+            /** @description The answers, as sent. */
+            answers: {
+                [key: string]: unknown;
+            };
+            /**
+             * @description The protocol version the answers were checked against: the one sent, or else the newest accepted version the answers pass.
+             * @example 1
+             */
+            protocol_version: number | null;
+            /**
+             * Format: date-time
+             * @description When the intake stops being accepted by `POST /v1/encounters`: the earlier of its configured validity deadline (30 days by default) and any upload expiry in `answers`.
+             * @example 2026-11-12T09:00:00Z
+             */
+            expires_at: string;
+            /**
+             * Format: date-time
+             * @description When the intake was saved.
+             * @example 2026-10-13T09:00:00Z
+             */
+            created_at: string;
+        };
+        /**
+         * change warning
+         * @description A warning about a change in a stricter intake version that the accepted answers don't meet yet. Until the next version takes effect, answers that pass either version are accepted. `extension_ends_at` is when your organization's extension on that change ends. It also covers later changes to the same question until it ends, unless a change adds a new condition that a screening rule enforces. An extension can also cover a change to the screening rules, which use several answers together. Until it ends, those screening rules are checked using the earlier rules. Clinical rule-outs and flags still apply. A new condition that a screening rule enforces is covered only by an extension on its version's change to the screening rules. Otherwise it applies from its version's `effective_from`. Each warning's `extension_ends_at` says whether your extension covers the answer; `null` means it does not. While there is a next version, each unmet change has a warning with `effective_from` and `extension_ends_at: null`. An unmet new condition has an `intake.will_be_required` warning. For new submissions <!-- internal -->(inline `intake_form` or a new saved intake)<!-- /internal --><!-- public -->with inline `intake_form`<!-- /public -->, each warning has a deadline: `extension_ends_at` when it is set, and `effective_from` otherwise. Meet each question by the earliest deadline its warnings give. A change in the next version that only loosens the question adds no warning; only `intake.extension_in_use` names a deadline.
+         */
+        IntakeChangeWarning: {
+            /**
+             * @description The reason for the warning:
+             *
+             *     - `intake.extension_in_use`: the answers were accepted because your organization has more time on a change that is in effect. Meet the current version by `extension_ends_at`. Later changes to the same question keep that deadline, unless a change adds a new condition that a screening rule enforces. The change can be to the screening rules, which use several answers together.
+             *     - `intake.will_be_required`: an omitted answer will be required.
+             *     - `intake.will_be_replaced`: an answer is replaced by new questions.
+             *     - `intake.value_will_be_refused`: a value sent will not be allowed.
+             *     - `intake.range_will_narrow`: a number or list size sent will be outside the allowed range.
+             *     - `intake.type_will_change`: an answer must use a different type or format. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            code: "intake.will_be_required" | "intake.will_be_replaced" | "intake.value_will_be_refused" | "intake.range_will_narrow" | "intake.type_will_change" | "intake.extension_in_use";
+            /**
+             * @description The answer as a JSON Pointer. Inline intake on `POST /v1/encounters` uses `/intake_form/data/<field>`. <!-- internal -->`POST /v1/intakes` and encounters created with `intake_id` use `/answers/<field>`.<!-- /internal --><!-- public -->Validation uses `/answers/<field>`.<!-- /public --> A list item includes its index, such as `/answers/treatment_goals/0`. For `intake.will_be_replaced`, this names the answer being replaced. For a screening-rule extension, `pointer` identifies the full answers object (`/intake_form/data` or `/answers`), rather than one answer.
+             * @example /intake_form/data/example_question
+             */
+            pointer: string;
+            /**
+             * @description The protocol that has the change in the next version.
+             * @example example_protocol
+             */
+            protocol: string;
+            /**
+             * @description The protocol version this warning refers to.
+             * @example 2
+             */
+            protocol_version: number;
+            /**
+             * Format: date-time
+             * @description When the next version takes effect, as an ISO 8601 date-time. The same date and behavior apply in sandbox and production.
+             * @example 2030-01-01T05:00:00Z
+             */
+            effective_from: string;
+            /**
+             * Format: date-time
+             * @description When your organization's extension on this change ends, as an ISO 8601 date-time. Set when the extension covers this answer once the version takes effect. This includes later changes to the same question, unless a change adds a new condition that a screening rule enforces. `null` when it does not, including when the extension ends by `effective_from` or this version's change to that question adds a new condition that a screening rule enforces. For warnings with `null`, the answer must meet this version from `effective_from`. `POST /v1/intakes/validate?version=next` can still return errors during an extension. When an error includes `meta.extension_ends_at`, that is your deadline for meeting the requirement.
+             * @example null
+             */
+            extension_ends_at: string | null;
+            /**
+             * @description A plain sentence describing what to change and when it takes effect. For `intake.will_be_required`, it adds that a yes rules the patient out when it does. For `intake.will_be_replaced`, it names the new questions. <!-- internal -->On `POST /v1/intakes`, every message except `intake.deprecated` ends with: "This saved intake can't be used for an encounter from <date>. Save the answers again with this change met." For `intake.extension_in_use`, the date is `extension_ends_at`. For other codes, it is `extension_ends_at` when set, or `effective_from` otherwise.<!-- /internal -->
+             * @example `example_question` will be required from 2030-01-01. Send it now; a yes rules the patient out.
+             */
+            message: string;
+        };
+        /** @description Request body for saving an intake before the encounter is created. */
+        IntakeCreate: {
+            /**
+             * @description Care plan the intake is for.
+             * @example cpl_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             */
+            care_plan_id: string;
+            /**
+             * @description The type of the encounter that will use the intake: `initial` for the plan's first encounter, `follow_up` for a refill or a change. It picks the intake schema the answers are checked against.
+             * @example initial
+             * @enum {string}
+             */
+            encounter_type: "initial" | "follow_up";
+            /** @description The patient's intake responses, as you would send them in `intake_form.data` on `POST /v1/encounters`. Validated against the schema for the care plan's protocol and `encounter_type`; see the Intake Schemas guide. A failure is `422 intake_form.schema_invalid` at `/answers/<field>`. */
+            answers: {
+                [key: string]: unknown;
+            };
+            /**
+             * @description Optional protocol version the answers follow. The answers are checked against this version alone. It must be accepted for this care plan and encounter type. Older numbers stay accepted when no stricter change to this intake came after them, or your organization's extensions cover those changes. An unaccepted number returns `422 intake.version_not_accepted` at `/protocol_version`, with `meta.accepted_protocol_versions` and, for an older version, `meta.uncovered_changes`. When left out, the newest accepted version the answers pass is used.
+             * @example 2
+             */
+            protocol_version?: number;
+        };
+        /** @description The saved intake with a `warnings` array, which is often empty. Warnings appear only in create responses. */
+        IntakeCreateResponse: components["schemas"]["Intake"] & {
+            /** @description One warning per change in the next version that the accepted answers do not meet, and one `intake.extension_in_use` per extension the answers were accepted under. An answer to a replaced question gets one warning. An answer that gets `intake.will_be_replaced` gets that warning alone because it has the deadline. Each other answer to a replaced question gets one `intake.deprecated`, whichever accepted version the answers use. This applies when replacements are sent too, are optional, or belong to the current version. Once the replacements are sent, `intake.deprecated` takes the place of `intake.will_be_replaced`. <!-- internal -->An encounter created with the `intake_id` of an intake accepted under an extension returns the warnings it was saved with while those extensions still apply and no stricter version requires a new check. Otherwise it returns the warnings from the new check. The saved intake stays usable until its `expires_at`, with two exceptions. A stricter version newer than the version it was checked against takes effect. Or an extension it was accepted under ends or is revoked. In either case, the answers are checked again under the versions accepted when the encounter is created and your organization's active extensions. An extension covering every unmet change keeps the intake usable until that extension ends.<!-- /internal --> Every create response includes this array. `POST /v1/intakes/validate` also includes it, including with `version=next`. It is empty when the answers meet the next version, no extension was needed, and no replaced question was answered. Warnings never block a request. Replaying the same request with the same `Idempotency-Key` returns the same warnings. */
+            warnings: components["schemas"]["IntakeWarning"][];
+        };
+        /**
+         * deprecated warning
+         * @description A warning that a replaced question was answered. The answer is still accepted, including when its replacements are sent too. Stop sending it once your answers meet the warning's `protocol_version`.
+         */
+        IntakeDeprecatedWarning: {
+            /**
+             * @description A sent answer is replaced by other questions and does not get `intake.will_be_replaced`. (enum property replaced by openapi-typescript)
+             * @enum {string}
+             */
+            code: "intake.deprecated";
+            /**
+             * @description The answer to the replaced question, as a JSON Pointer. Inline intake on `POST /v1/encounters` uses `/intake_form/data/<field>`. <!-- internal -->`POST /v1/intakes` and encounters created with `intake_id` use `/answers/<field>`.<!-- /internal --><!-- public -->Validation uses `/answers/<field>`.<!-- /public -->
+             * @example /intake_form/data/example_question
+             */
+            pointer: string;
+            /**
+             * @description The protocol the warning is for.
+             * @example example_protocol
+             */
+            protocol: string;
+            /**
+             * @description The `protocol_version` of the newest accepted version that declares the replacement questions. Stop sending the answer to the replaced question once your answers meet this version.
+             * @example 3
+             */
+            protocol_version: number;
+            /**
+             * @description Names the questions to send, including questions required only by the replacing answers. It says the answer to the replaced question is still accepted and when to stop sending it.
+             * @example `example_question` is deprecated: send `replacement_question`. It is still accepted. Stop sending it once your answers meet protocol version 3.
+             */
+            message: string;
+        };
+        /** @description The patient's intake submission, embedded on the encounter. */
+        IntakeForm: {
+            /** @example itk_test_01HXEN1A2B3C4D5E6F7G8H9JKM */
+            id: string;
+            /** @description The intake responses, echoed back. Server-derived fields (e.g. `bmi`) are added; a consumed upload id (e.g. `full_body_photo_upload_id`) is replaced by its redeemed document reference (e.g. `full_body_photo_document_id`). */
+            data: {
+                [key: string]: unknown;
+            };
+            /**
+             * @description The protocol version the answers were checked against.<!-- internal --> With `intake_id`, the saved intake's `protocol_version`, or the version the answers pass when checked again after a stricter version takes effect or an extension the intake was accepted under ends or is revoked.<!-- /internal --> Some encounters have `null`.
+             * @example 2
+             */
+            protocol_version: number | null;
+        };
+        /** @description A catalog treatment ruled out by the protocol's rules. */
+        IntakeIneligibleTreatment: {
+            /**
+             * @description The catalog treatment ruled out.
+             * @example wegovy-auto-injector
+             */
+            catalog_treatment_id: string;
+            /**
+             * @description The rule code, in the form `<protocol>.<rule>`.
+             * @example weight_management.age
+             */
+            code: string;
+            /**
+             * @description The answer that caused the exclusion, as a JSON Pointer at `/answers/<field>`. Null when no single answer caused it, such as a rule that reads the patient's record.
+             * @example /answers/serious_allergic_reaction_to_requested_medication
+             */
+            pointer: string | null;
+        };
+        IntakeListResponse: {
+            data: components["schemas"]["Intake"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** @description Checks skipped because an optional field was omitted. */
+        IntakeNotChecked: {
+            /**
+             * @description The omitted field. Send it to run the skipped checks.
+             * @example care_plan_id
+             * @enum {string}
+             */
+            field: "care_plan_id" | "requested_treatments";
+            /** @description The skipped checks and the field needed to run them. */
+            message: string;
+        };
+        /** @description Intake answers to check before creating an encounter. */
+        IntakeValidate: {
+            /**
+             * @description The protocol the answers are for. Required.
+             * @example weight_management
+             */
+            protocol: string;
+            /**
+             * @description The encounter type the answers are for. Required. Use `initial` for the first encounter or `follow_up` for a refill or change.
+             * @example initial
+             * @enum {string}
+             */
+            encounter_type: "initial" | "follow_up";
+            /** @description <!-- internal -->Intake answers, required unless `intake_id` is sent. Send one of `answers` and `intake_id`.<!-- /internal --><!-- public -->Intake answers. Required.<!-- /public --> Use the same shape as `intake_form.data` on `POST /v1/encounters`. The same intake failures return `422 intake_form.schema_invalid`. Error pointers use `/answers/<field>` instead of `/intake_form/data/<field>`. An `*_upload_id` is checked only for its ID format. The upload is not looked up or redeemed. */
+            answers?: {
+                [key: string]: unknown;
+            };
+            /**
+             * @description An intake saved with `POST /v1/intakes`. Send in place of `answers`. It must belong to your organization and `protocol`, and match `encounter_type`. When sent, `care_plan_id` must name its care plan. Use before `expires_at`. Checked as `POST /v1/encounters` would. A stricter version newer than the one it was checked against triggers another check when it takes effect. An extension it was accepted under also triggers another check once it ends or is revoked. That check uses accepted versions and your organization's active extensions. A passing check returns the encounter's `protocol_version` and `warnings`.
+             * @example int_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             */
+            intake_id?: string;
+            /**
+             * @description The protocol version the answers follow, as `intake_form.protocol_version` on `POST /v1/encounters`. Optional. A version not accepted returns `422 intake.version_not_accepted`, with `meta.accepted_protocol_versions`. When left out, the newest accepted version the answers pass is used. Ignored with `version=next`.<!-- internal --> Not with `intake_id`.<!-- /internal -->
+             * @example 3
+             */
+            protocol_version?: number;
+            /**
+             * @description The care plan the encounter would belong to. Optional. It must exist in your organization and belong to this protocol. Its state must match `encounter_type`. Sending it checks age, sex, government insurance, height on a follow-up and prescriptions on other care plans. Omitting it skips these checks and adds `care_plan_id` to `not_checked`.
+             * @example cpl_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             */
+            care_plan_id?: string;
+            /** @description The treatment requests, with the same item shape and rules as `POST /v1/encounters`. Optional. Catalog treatments must be in your organization's catalog and offered in this protocol. A `refill` or `switch` needs `care_plan_id`. An acne refill whose acne is worse or scarring needs new face photos, unless it refills doxycycline on acne intake version 2 or later. Omitting this list adds `requested_treatments` to `not_checked`. */
+            requested_treatments?: components["schemas"]["RequestedTreatment"][];
+        };
+        /** @description The intake check passed.<!-- internal --> No encounter or saved intake was created.<!-- /internal --><!-- public --> No encounter was created.<!-- /public --> Warnings use the same codes and messages as encounter creation, with pointers at `/answers/<field>`. */
+        IntakeValidation: {
+            /**
+             * @description Always `true` on a successful check. Invalid answers return `422`. This does not mean the patient is eligible for every catalog treatment.
+             * @enum {boolean}
+             */
+            valid: true;
+            /**
+             * @description The protocol checked.
+             * @example weight_management
+             */
+            protocol: string;
+            /**
+             * @description The encounter type sent in the request.
+             * @example initial
+             * @enum {string}
+             */
+            encounter_type: "initial" | "follow_up";
+            /**
+             * @description The protocol version an encounter with these answers would receive in `intake_form.protocol_version`. With `answers` and `version=next`, this is the next version's `protocol_version`.
+             * @example 1
+             */
+            protocol_version: number;
+            /** @description One warning per change in the next version that the accepted answers do not meet, and one `intake.extension_in_use` per extension the answers were accepted under. An answer to a replaced question gets one warning. An answer that gets `intake.will_be_replaced` gets that warning alone because it has the deadline. Each other answer to a replaced question gets one `intake.deprecated`, whichever accepted version the answers use. This applies when replacements are sent too, are optional, or belong to the current version. Once the replacements are sent, `intake.deprecated` takes the place of `intake.will_be_replaced`. <!-- internal -->An encounter created with the `intake_id` of an intake accepted under an extension returns the warnings it was saved with while those extensions still apply and no stricter version requires a new check. Otherwise it returns the warnings from the new check. The saved intake stays usable until its `expires_at`, with two exceptions. A stricter version newer than the version it was checked against takes effect. Or an extension it was accepted under ends or is revoked. In either case, the answers are checked again under the versions accepted when the encounter is created and your organization's active extensions. An extension covering every unmet change keeps the intake usable until that extension ends.<!-- /internal --> Every create response includes this array. `POST /v1/intakes/validate` also includes it, including with `version=next`. It is empty when the answers meet the next version, no extension was needed, and no replaced question was answered. Warnings never block a request. Replaying the same request with the same `Idempotency-Key` returns the same warnings. */
+            warnings: components["schemas"]["IntakeWarning"][];
+            /** @description Catalog treatments ruled out by the protocol's rules. Without `requested_treatments`, this list names only catalog treatments offered in the protocol. */
+            ineligible_treatments: components["schemas"]["IntakeIneligibleTreatment"][];
+            /** @description Checks skipped because `care_plan_id` or `requested_treatments` was omitted. Empty when both fields were sent. */
+            not_checked: components["schemas"]["IntakeNotChecked"][];
+        };
+        /** @description A warning about accepted intake answers. Its `code` identifies the response shape. */
+        IntakeWarning: components["schemas"]["IntakeChangeWarning"] | components["schemas"]["IntakeDeprecatedWarning"];
+        /** @description An invoice Lithos sent your organization, every two weeks in arrears. */
+        Invoice: {
+            /** @example bin_01KS69RQ3SFAKTXG0J9Q34RC44 */
+            id: string;
+            /**
+             * @description The number on the invoice.
+             * @example LITH-0042
+             */
+            number: string | null;
+            /**
+             * @description `open`: sent, waiting for payment. `paid`. `uncollectible`: payment failed and Lithos stopped trying. `void`: canceled, nothing to pay.
+             * @example open
+             * @enum {string}
+             */
+            status: "open" | "paid" | "uncollectible" | "void";
             /**
              * Format: date
-             * @description Calendar date. As `YYYY-MM-DD`.
-             * @example 1989-04-12
+             * @example 2026-11-02
              */
-            date_of_birth?: string;
+            period_from: string;
             /**
-             * @example female
-             * @enum {string}
+             * Format: date
+             * @example 2026-11-15
              */
-            sex?: "female" | "male";
-            address?: components["schemas"]["Address"];
+            period_to: string;
             /**
-             * Format: email
-             * @description Unique within your organization, ignoring case. An email that belongs to another of your patients returns `422 validation.failed` at `/email`.
-             * @example avery.chen@example.com
+             * Format: date
+             * @example 2026-12-01
              */
-            email?: string;
-            /** @example +14155550199 */
-            phone?: string;
+            due_on: string | null;
+            /**
+             * @description Before credits.
+             * @example 189000
+             */
+            total_cents: number;
+            /**
+             * @description Your deposit and other credits applied.
+             * @example 50000
+             */
+            credits_cents: number;
+            /**
+             * @description After credits.
+             * @example 139000
+             */
+            amount_due_cents: number;
+            /**
+             * Format: uri
+             * @description Where to pay the invoice or download it as a PDF. Set when it was sent through Stripe.
+             * @example https://invoice.stripe.com/i/acct_example/test_example
+             */
+            pay_url: string | null;
+            lines: components["schemas"]["InvoiceLine"][];
             /**
              * Format: date-time
-             * @description Re-affirmation timestamp.
-             * @example 2026-06-01T09:00:00Z
+             * @example 2026-11-16T15:00:00Z
              */
-            telehealth_consented_at?: string;
+            sent_at: string | null;
             /**
-             * @description Patient height in whole centimeters. Captured at the first weight-management intake; send here to correct it.
-             * @example 170
+             * Format: date-time
+             * @example null
              */
-            height_cm?: number;
-            /** @description The patient's US time zone, as an IANA name. A zone you send stays when the address changes, even if it is the one Lithos looked up. Send `null` to have Lithos look it up from `address.postal_code` again. */
-            time_zone?: components["schemas"]["PatientTimeZone"] | null;
+            paid_at: string | null;
+        };
+        InvoiceLine: {
+            /** @example Async visit, approved */
+            label: string;
+            /** @example 42 */
+            quantity: number;
+            /** @example 4500 */
+            unit_cents: number;
+            /** @example 189000 */
+            amount_cents: number;
+        };
+        InvoiceListResponse: {
+            data: components["schemas"]["Invoice"][];
+        };
+        /**
+         * @description What the lab's flag means: `normal`, `abnormal` (outside the reference range) or `critical`.
+         * @example abnormal
+         * @enum {string}
+         */
+        LabInterpretation: "normal" | "abnormal" | "critical";
+        LabPanel: {
+            /**
+             * @description Stable identifier for the panel.
+             * @example example-panel
+             */
+            slug: string;
+            /**
+             * @description The panel's published version. The tests listed for a `slug` and `version` never change; a change to the panel is published as a new version.
+             * @example 1
+             */
+            version: number;
+            /**
+             * @description Name of the panel.
+             * @example Example panel
+             */
+            name: string;
+            /**
+             * @description What the panel is for, in a sentence or two. `null` when there is none.
+             * @example An example panel.
+             */
+            description: string | null;
+            /** @description The tests in the panel, in the order they print on a requisition. Same shape as a lab requisition's `ordered_items`. */
+            items: components["schemas"]["LabRequisitionOrderedItem"][];
+        };
+        LabPanelListResponse: {
+            data: components["schemas"]["LabPanel"][];
+        };
+        /**
+         * @description A signed order for bloodwork. A clinician creates and signs it while completing an encounter, and Lithos then issues a PDF for the patient to take to the lab.
+         *
+         *     Requisitions are read-only; `lab_requisition.issued` tells you when the PDF is ready.
+         */
+        LabRequisition: {
+            /**
+             * @description Lithos lab requisition identifier. Sandbox IDs include `_test_`.
+             * @example lbr_test_01HXEVD489ABCDEFGHJKMNPQRS
+             */
+            id: string;
+            /**
+             * @description The patient the bloodwork is for. Always the care plan's patient.
+             * @example pat_test_01HXPT1A2B3C4D5E6F7G8H9JKM
+             */
+            patient_id: string;
+            /**
+             * @description The care plan this requisition belongs to.
+             * @example cpl_test_01HXCP1A2B3C4D5E6F7G8H9JKM
+             */
+            care_plan_id: string;
+            /**
+             * @description The encounter the clinician signed this requisition in. `null` when the requisition was created outside an encounter.
+             * @example enc_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             */
+            encounter_id: string | null;
+            /**
+             * @deprecated
+             * @description Same value as `preset`. Kept for integrations written before `preset` existed.
+             * @example lipid-baseline-pcsk9
+             */
+            panel: string;
+            /**
+             * @description The group of tests the clinician ordered, as a slug. Set when the requisition is signed and never changes afterwards.
+             * @example lipid-baseline-pcsk9
+             */
+            preset: string;
+            /** @description The tests on this requisition, each with its Labcorp and Quest test codes. Set when the requisition is signed and never changes afterwards. */
+            ordered_items: components["schemas"]["LabRequisitionOrderedItem"][];
+            /** @description Why each test is on a requisition you asked for with `POST /v1/lab_requisitions`, as Lithos test codes. `required` are the tests the care plan's protocol requires at its stage; `optional` are its optional tests at that stage, ordered because you set `include_optional_tests`, and empty otherwise. Compare them with `ordered_items[].test_codes`: a code in neither list comes with an item that also covers a test in one of them. Set when the requisition is signed and never changes afterwards. `null` when a clinician ordered the requisition. */
+            protocol_tests: {
+                /**
+                 * @example [
+                 *       "total_cholesterol",
+                 *       "ldl_c",
+                 *       "hdl_c",
+                 *       "triglycerides"
+                 *     ]
+                 */
+                required: ("total_cholesterol" | "ldl_c" | "hdl_c" | "triglycerides" | "apo_b" | "lipoprotein_a" | "hba1c" | "egfr" | "creatinine" | "alt" | "ast" | "creatine_kinase" | "tsh" | "glucose" | "bun" | "sodium" | "potassium" | "chloride" | "co2" | "calcium" | "albumin" | "total_protein" | "total_bilirubin" | "alp" | "hemoglobin" | "hematocrit" | "wbc" | "platelets" | "vitamin_d_25_oh" | "vitamin_b12" | "ferritin" | "free_t4" | "total_testosterone" | "free_testosterone" | "lh" | "fsh" | "prolactin" | "estradiol" | "hcg" | "shbg" | "psa" | "insulin" | "uric_acid" | "uacr")[];
+                /**
+                 * @example [
+                 *       "apo_b",
+                 *       "lipoprotein_a",
+                 *       "hba1c"
+                 *     ]
+                 */
+                optional: ("total_cholesterol" | "ldl_c" | "hdl_c" | "triglycerides" | "apo_b" | "lipoprotein_a" | "hba1c" | "egfr" | "creatinine" | "alt" | "ast" | "creatine_kinase" | "tsh" | "glucose" | "bun" | "sodium" | "potassium" | "chloride" | "co2" | "calcium" | "albumin" | "total_protein" | "total_bilirubin" | "alp" | "hemoglobin" | "hematocrit" | "wbc" | "platelets" | "vitamin_d_25_oh" | "vitamin_b12" | "ferritin" | "free_t4" | "total_testosterone" | "free_testosterone" | "lh" | "fsh" | "prolactin" | "estradiol" | "hcg" | "shbg" | "psa" | "insulin" | "uric_acid" | "uacr")[];
+            } | null;
+            /**
+             * @description The ICD-10 diagnosis codes on the requisition.
+             * @example [
+             *       "E78.00",
+             *       "Z79.899"
+             *     ]
+             */
+            diagnosis_codes: string[];
+            /**
+             * @description `approved` means a clinician has signed the requisition. A requisition you ask for with `self_pay` is `requested` until Lithos places the order with the lab and uploads the lab's signed PDF; every other requisition starts at `approved`. `canceled` means the care team withdrew it. `expired` means the `valid_through` date has passed. Whether the PDF is ready is a separate field, `pdf_status`.
+             * @example approved
+             * @enum {string}
+             */
+            status: "requested" | "approved" | "canceled" | "expired";
+            /**
+             * @description Whether the PDF is ready: `queued` while Lithos produces it, `ready` once you can download it, `failed` if it could not be produced.
+             * @example ready
+             * @enum {string|null}
+             */
+            pdf_status: "queued" | "ready" | "failed" | null;
+            /**
+             * Format: date
+             * @description Last day the PDF can be used, printed on it as “Valid through”. <!-- internal -->Counted from the day the PDF is issued: for a requisition you created with `POST /v1/lab_requisitions`, the period the care plan's protocol set when you created it, otherwise 90 days. <!-- /internal -->`null` until the PDF is ready.
+             * @example 2026-10-14
+             */
+            valid_through: string | null;
+            /**
+             * Format: date-time
+             * @description When the requisition was created.
+             * @example 2026-07-16T09:00:00Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @description When the requisition last changed.
+             * @example 2026-07-16T09:00:00Z
+             */
+            updated_at: string;
+            /**
+             * Format: date-time
+             * @description When the clinician signed the requisition.
+             * @example 2026-07-16T11:30:00Z
+             */
+            approved_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the PDF was issued: the change `lab_requisition.issued` reports. `null` until it is issued, or if Lithos has no record of when it was.
+             * @example 2026-07-16T11:31:10Z
+             */
+            issued_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the care team canceled the requisition.
+             * @example 2026-07-17T09:15:00Z
+             */
+            canceled_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the requisition expired.
+             * @example 2026-10-14T14:05:00Z
+             */
+            expired_at: string | null;
+            /** @description The clinician who signed the requisition. `null` on a `self_pay` requisition, which the lab's own clinician signs. */
+            clinician: components["schemas"]["Clinician"] | null;
+            /**
+             * @description `true` on a requisition you asked for with `self_pay`: your organization pays the lab, Lithos places the order with the lab, and the PDF is the lab's own requisition.
+             * @example false
+             */
+            self_pay: boolean;
+            /** @description A fresh link to the PDF. Set while the requisition is `approved` and `pdf_status` is `ready`; `null` otherwise. */
+            download: components["schemas"]["LabRequisitionDownload"] | null;
+        };
+        /** @description Ask Lithos for a signed lab requisition with the tests the care plan's protocol requires at its stage, and its optional tests there if you ask for them. */
+        LabRequisitionCreate: {
+            /**
+             * @description The care plan the requisition is for.
+             * @example cpl_test_01J9ZK3Q7M8N2P4R6S8T0V2X4Y
+             */
+            care_plan_id: string;
+            /**
+             * @description Defaults to `false`. Set it to `true` to also order every test the protocol marks optional at the care plan's stage, for example `apo_b` and `lipoprotein_a` before the first encounter. You can't pick among them. When the stage requires no tests, set this to order its optional ones; otherwise the request returns `lab_requisition.not_required`.
+             * @example true
+             */
+            include_optional_tests?: boolean;
+            /**
+             * @description Defaults to `false`. Set it to `true` when your organization pays the lab: Lithos places the order with the lab, and the lab's clinician signs it. The requisition is `requested` until then, and `lab_requisition.issued` fires once its PDF is ready. Not available for a patient in New York, New Jersey or Rhode Island, or with no state on file (`lab_requisition.self_pay_not_available`).
+             * @example false
+             */
+            self_pay?: boolean;
+        };
+        /** @description A short-lived link to the PDF. Don't store it; read the requisition again when you need a new one. */
+        LabRequisitionDownload: {
+            /**
+             * Format: uri
+             * @description Link to the PDF. Open it with a plain `GET`; no access token is needed. Works until `expires_at`.
+             * @example https://files.lithoshealth.com/lab-requisitions/01HXEVD489ABCDEFGHJKMNPQRS.pdf?signature=...
+             */
+            url: string;
+            /**
+             * @description Always `GET`.
+             * @constant
+             */
+            method: "GET";
+            /**
+             * Format: date-time
+             * @description When `url` stops working.
+             * @example 2026-07-16T14:20:00Z
+             */
+            expires_at: string;
+        };
+        LabRequisitionListResponse: {
+            data: components["schemas"]["LabRequisition"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        LabRequisitionOrderedItem: {
+            /**
+             * @description Stable identifier for the test.
+             * @example lipid_panel
+             */
+            slug: string;
+            /**
+             * @description The Lithos test codes this item reports, the codes `protocol_tests` and lab results use. One item can report several, for example a lipid panel. Set when the requisition is signed. `null` when no test codes are recorded for the item.
+             * @example [
+             *       "total_cholesterol",
+             *       "ldl_c",
+             *       "hdl_c",
+             *       "triglycerides"
+             *     ]
+             */
+            test_codes: ("total_cholesterol" | "ldl_c" | "hdl_c" | "triglycerides" | "apo_b" | "lipoprotein_a" | "hba1c" | "egfr" | "creatinine" | "alt" | "ast" | "creatine_kinase" | "tsh" | "glucose" | "bun" | "sodium" | "potassium" | "chloride" | "co2" | "calcium" | "albumin" | "total_protein" | "total_bilirubin" | "alp" | "hemoglobin" | "hematocrit" | "wbc" | "platelets" | "vitamin_d_25_oh" | "vitamin_b12" | "ferritin" | "free_t4" | "total_testosterone" | "free_testosterone" | "lh" | "fsh" | "prolactin" | "estradiol" | "hcg" | "shbg" | "psa" | "insulin" | "uric_acid" | "uacr")[] | null;
+            /**
+             * @description Test name as printed on the PDF.
+             * @example Lipid Panel
+             */
+            display_name: string;
+            /**
+             * @description Labcorp test code. `null` when there is none.
+             * @example 303756
+             */
+            labcorp_code: string | null;
+            /**
+             * @description Quest test code. `null` when there is none.
+             * @example 7600
+             */
+            quest_code: string | null;
+        };
+        LabResult: {
+            /** @example lres_test_01HXRS1A2B3C4D5E6F7G8H9JKM */
+            id: string;
+            /**
+             * @example lab_result
+             * @constant
+             */
+            object: "lab_result";
+            /** @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
+            patient_id: string;
+            /**
+             * @description Set by Lithos when it finds the lab requisition these results answer. Information only.
+             * @example null
+             */
+            lab_requisition_id: string | null;
+            /**
+             * @description Set by Lithos when it finds the patient's encounter these results answer. Information only.
+             * @example null
+             */
+            encounter_id: string | null;
+            status: components["schemas"]["LabResultStatus"];
+            /** @description Present only when `status` is `rejected`. */
+            rejection_reason?: components["schemas"]["LabResultRejectionReason"];
+            /** @example Labcorp */
+            lab_name: string | null;
+            /**
+             * @description Who sent the result: `partner` when you posted it, `fax` when a lab faxed it to Lithos and our team filed it. Accept values you do not know.
+             * @example partner
+             */
+            source: string;
+            /**
+             * Format: date
+             * @description The collection date Lithos read for the submission as a whole. Can be null on a `ready` result whose tests each have their own; read `results[].collected_on`.
+             * @example 2026-09-30
+             */
+            collected_on: string | null;
+            /** @description The first file, the first of `documents`. `GET /v1/documents/{id}` returns the full document. */
+            document: {
+                /** @example doc_test_01HXDC1A2B3C4D5E6F7G8H9JKM */
+                id: string;
+                download: components["schemas"]["DocumentDownload"];
+            };
+            /** @description Every file of the result, in the order you sent them, `document` first. A result sent with `upload_id` has one. */
+            documents: {
+                /** @example doc_test_01HXDC1A2B3C4D5E6F7G8H9JKM */
+                id: string;
+                download: components["schemas"]["DocumentDownload"];
+            }[];
+            /** @description The tests Lithos accepted, once `status` is `ready`. Empty while `processing` and when `rejected`. */
+            results: components["schemas"]["LabResultValue"][];
+            /**
+             * Format: date-time
+             * @description When the report reached Lithos. For a result you sent, when you sent it. For a `fax` result, when the fax arrived, or when our team filed it if the arrival time is unknown.
+             * @example 2026-10-01T14:58:12Z
+             */
+            received_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-10-01T15:04:05Z
+             */
+            ready_at: string | null;
+            /**
+             * Format: date-time
+             * @example null
+             */
+            rejected_at: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-10-01T15:04:05Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-10-01T15:04:05Z
+             */
+            updated_at: string;
+        };
+        /** @description The patient and the lab files: `upload_ids`, or one file as `upload_id`. Send one of the two. Any other field is refused with `422`. Lithos reads the tests and their collection dates off the files. Every submission is `processing` until Lithos has reviewed and accepted the lab results, then `ready`. */
+        LabResultCreate: {
+            /** @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
+            patient_id: string;
+            /**
+             * @description The lab files, in reading order, each uploaded with `POST /v1/uploads`: any file it accepts, such as a lab report's PDF, a report split across several PDFs, or screenshots from a health app. Send every file of the result here: files can't be added later. Each becomes a patient document with category `lab_result`.
+             * @example [
+             *       "upl_test_01HXRP1A2B3C4D5E6F7G8H9JKM",
+             *       "upl_test_01HXRP1A2B3C4D5E6F7G8H9JKN"
+             *     ]
+             */
+            upload_ids?: string[];
+            /**
+             * @description One lab file, in place of `upload_ids`.
+             * @example upl_test_01HXRP1A2B3C4D5E6F7G8H9JKM
+             */
+            upload_id?: string;
+        };
+        LabResultListResponse: {
+            data: components["schemas"]["LabResult"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /**
+         * @description `unreadable`: the file could not be read. `wrong_patient`: the file names someone else. `not_a_lab_report`: the file holds no lab results. `other`: any other reason.
+         * @example unreadable
+         * @enum {string}
+         */
+        LabResultRejectionReason: "unreadable" | "wrong_patient" | "not_a_lab_report" | "other";
+        /**
+         * @description `processing` until Lithos has reviewed the lab results. `ready` once Lithos has reviewed and accepted them. Acceptance alone does not mean lab requirements are met. `rejected` when the submission can't be used; `rejection_reason` says why.
+         * @example ready
+         * @enum {string}
+         */
+        LabResultStatus: "processing" | "ready" | "rejected";
+        /** @description One test Lithos accepted. `value`, `comparator` and `unit` are the result normalized to the test's own unit: an exact number, or the bound of a limit such as `<25`. `reported` is the value and unit as the lab printed them, after Lithos reviewed the file. `name`, `reference_range`, `flag` and `comment` are as printed too. */
+        LabResultValue: {
+            /** @example LDL Chol Calc (NIH) */
+            name: string;
+            /** @description The Lithos code for this test. Null for a test that has none; such a test is kept but doesn't count toward lab requirements. */
+            test: components["schemas"]["LabTestCode"] | null;
+            /** @example Lipid Panel */
+            panel: string | null;
+            /**
+             * @description The result in the test's own unit (`unit`): the exact number, or the bound of a limit when `comparator` is set. A value the lab reported in another unit Lithos converts is converted and rounded to 2 decimal places. A bound is rounded away from the limit, so it never claims more than the lab printed: LDL-C printed as `<0.65` mmol/L (25.1355 mg/dL) is `25.14` with `comparator` `<`. Set when the test has a Lithos code and `reported` holds a number or a limit in the code's own unit or a unit Lithos converts for it. Null otherwise; read `reported` then. That covers text such as `SEE NOTE:` or `Not Detected`, a test with no code or no value, a unit Lithos keeps without converting (Lp(a) in mg/dL), and a unit Lithos does not recognize, including another spelling such as `mg/dl`.
+             * @example 25.14
+             */
+            value: number | null;
+            /**
+             * @description Set when the lab reported a limit rather than an exact number: `value` is its bound. `> OR = 190` is `>=` and `190`. Null for an exact number.
+             * @example <
+             * @enum {string|null}
+             */
+            comparator: "<" | "<=" | ">" | ">=" | null;
+            /**
+             * @description The test's own unit, which `value` is in. Set with `value`.
+             * @example mg/dL
+             */
+            unit: string | null;
+            /** @description The value and unit as the lab printed them, as Lithos accepted them after reviewing the file. They are never converted. They aren't partner input: partners send only the file. */
+            reported: {
+                /**
+                 * @description As printed: `213`, `<0.65`, `> OR = 190`, `Not Detected`. Null when there is no result for the test.
+                 * @example <0.65
+                 */
+                value: string | null;
+                /**
+                 * @description As printed.
+                 * @example mmol/L
+                 */
+                unit: string | null;
+            };
+            /**
+             * @description As printed, in the `reported` unit.
+             * @example 0-2.59
+             */
+            reference_range: string | null;
+            /** @example H */
+            flag: string | null;
+            /** @description Null when not known. It never means normal. */
+            interpretation: components["schemas"]["LabInterpretation"] | null;
+            /** @example Calculated by the Martin-Hopkins equation. */
+            comment: string | null;
+            /**
+             * Format: date
+             * @description Date this test's sample was drawn, as Lithos read it off the file. Use it, not the submission's `collected_on`, to tell how recent this test is.
+             * @example 2026-09-30
+             */
+            collected_on: string | null;
+        };
+        /**
+         * @description A Lithos test code: one measurement in one specimen, whatever method the lab used and whatever unit it reported in. Only these count toward an encounter's lab requirements.
+         * @example ldl_c
+         * @enum {string}
+         */
+        LabTestCode: "ldl_c" | "total_cholesterol" | "hdl_c" | "triglycerides" | "apo_b" | "lipoprotein_a" | "hba1c" | "egfr" | "creatinine" | "alt" | "ast" | "creatine_kinase" | "tsh" | "glucose" | "bun" | "sodium" | "potassium" | "chloride" | "co2" | "calcium" | "albumin" | "total_protein" | "total_bilirubin" | "alp" | "hemoglobin" | "hematocrit" | "wbc" | "platelets" | "vitamin_d_25_oh" | "vitamin_b12" | "ferritin" | "free_t4" | "total_testosterone" | "free_testosterone" | "lh" | "fsh" | "prolactin" | "estradiol" | "hcg" | "shbg" | "psa" | "insulin" | "uric_acid" | "uacr";
+        Order: {
+            /** @example ord_test_01HXR1A2B3C4D5E6F7G8H9JKMN */
+            id: string;
+            /** @example enc_test_01HXEN1A2B3C4D5E6F7G8H9JKM */
+            encounter_id: string;
+            /** @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
+            patient_id: string;
+            /**
+             * @description Order status. `processing` is Lithos routing the order to a pharmacy; `placed` means the pharmacy accepted it and it sits in their queue. A rerouted order returns to `processing` until the next pharmacy accepts. `completed` means the order has been marked complete based on a pharmacy update or by Lithos staff. It does not mean the order was canceled, and does not by itself confirm shipment, delivery, or pickup. For mail orders, `order.shipped` and `order.delivered` confirm shipment and delivery, and may arrive after completion.
+             * @example placed
+             * @enum {string}
+             */
+            status: "pending" | "processing" | "placed" | "completed" | "canceled";
+            /**
+             * @description How the patient gets the medication: `mail_order` (shipped to the patient) or `pickup` (collected at the pharmacy).
+             * @example mail_order
+             * @enum {string}
+             */
+            fulfillment_type: "mail_order" | "pickup";
+            /**
+             * Format: date-time
+             * @example 2026-04-30T10:15:00Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-04-30T15:30:00Z
+             */
+            updated_at: string;
+            /**
+             * Format: date-time
+             * @description When routing last began (`processing`). Survives later transitions; a reroute refreshes it.
+             * @example null
+             */
+            processing_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the pharmacy most recently accepted the order (`placed`). Survives later transitions — read `status` for the current state, not this stamp. A reroute that lands at a new pharmacy refreshes it.
+             * @example null
+             */
+            placed_at: string | null;
+            /**
+             * Format: date-time
+             * @example null
+             */
+            completed_at: string | null;
+            /**
+             * Format: date-time
+             * @example null
+             */
+            canceled_at: string | null;
+            /** @description The dispensing pharmacy, always with its address. When it is set depends on how the order is routed — it may be there as soon as the order is placed, or not until the patient picks a pharmacy. An order fulfilled outside a pharmacy keeps it `null`. */
+            pharmacy: components["schemas"]["OrderPharmacy"] | null;
+            /** @description Pharmacy-reported fulfillment progress — shipment status and tracking for mail orders, pickup readiness for pickup orders. Null while no fulfillment snapshot is available. */
+            fulfillment: components["schemas"]["OrderFulfillment"] | null;
+            /** @description Destination address snapshot captured at order create time. Immutable on the Order — even if the patient's address book changes later, the historical Order keeps the address it shipped to. */
+            shipping_address: components["schemas"]["Address"];
+            /** @description The clinical line items dispensed in this order. */
+            prescriptions: components["schemas"]["Prescription"][];
+        };
+        /** @description Fulfillment progress. Null until the pharmacy first reports on the order. On an order fulfilled outside the pharmacy network, null until Lithos staff set its status. */
+        OrderFulfillment: {
+            /**
+             * @description Where the pharmacy has the order, as an open set — new values may appear without notice, so treat unrecognized ones as "in progress". Mail orders move through `sent`, `received`, `filling`, `pre_transit` (a tracking number exists, but the pharmacy has not said it shipped), `shipped`, `delivered`; pickup orders through `sent`, `received`, `ready`. How far a given pharmacy reports varies — some stop at `received`.
+             * @example shipped
+             */
+            status: string;
+            /**
+             * @description Shipping carrier. Always null for pickup orders.
+             * @example USPS
+             */
+            carrier: string | null;
+            /**
+             * @description Carrier tracking number, once one is available. Always null for pickup orders.
+             * @example 9400111899560000000000
+             */
+            tracking_number: string | null;
+            /**
+             * Format: uri
+             * @description Carrier tracking link. Available for USPS, UPS, and FedEx when carrier and tracking number are present; otherwise `null`.
+             * @example https://tools.usps.com/go/TrackConfirmAction?tLabels=9400111899560000000000
+             */
+            tracking_url: string | null;
+            /**
+             * Format: date-time
+             * @description When the order shipped, as the pharmacy stated it (or Lithos staff, on an order fulfilled outside the pharmacy network). Null means Lithos has not received a pharmacy-stated time for this step, not that the order has not shipped; use `order.shipped` for confirmation. Mail orders only.
+             * @example null
+             */
+            shipped_at: string | null;
+            /**
+             * Format: date-time
+             * @description When the order was delivered, as the pharmacy stated it (or Lithos staff, on an order fulfilled outside the pharmacy network). Null means Lithos has not received a pharmacy-stated time for this step, not that the order was not delivered; use `order.delivered` for confirmation. Mail orders only. Can be set after the order is `completed`.
+             * @example null
+             */
+            delivered_at: string | null;
+        };
+        OrderListResponse: {
+            data: components["schemas"]["Order"][];
+            pagination: components["schemas"]["Pagination"];
+        };
+        /** @description The pharmacy fulfilling this order. */
+        OrderPharmacy: {
+            /** @example Walgreens #1234 */
+            name: string;
+            address: components["schemas"]["Address"];
+        };
+        /** @description Your organization and the settings Lithos keeps for it. Read-only: Lithos staff change these for you. */
+        Organization: {
+            /** @example org_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
+            id: string;
+            /** @example Vera Health */
+            name: string;
+            /**
+             * @description The name the patient join page shows. When it is null, the page shows "Your care team".
+             * @example Vera
+             */
+            display_name: string | null;
+            appointment_settings: components["schemas"]["OrganizationAppointmentSettings"];
+            /** @description The protocols available to your organization. */
+            protocols: components["schemas"]["OrganizationProtocol"][];
+            /**
+             * @deprecated
+             * @description **Deprecated:** read `protocols` instead.
+             */
+            care_plan_categories: components["schemas"]["OrganizationCarePlanCategory"][];
+            patient_join: components["schemas"]["OrganizationPatientJoin"];
+            branding: components["schemas"]["OrganizationBranding"];
+        };
+        /** @description The scheduling limits Lithos applies to your sync visits. Each is your organization's value, or the default when Lithos has not set one for you. A change takes effect at once. The join window, grace period, cancellation notice and abandonment timings also apply to visits already booked. An encounter already sent `encounter.abandoned` keeps the `abandonment_cancelable_from` that event carried. */
+        OrganizationAppointmentSettings: {
+            /**
+             * @description How long a visit booked now lasts. A booked visit keeps the length it was booked with.
+             * @example 15
+             */
+            duration_minutes: number;
+            /**
+             * @description The soonest a visit can start after it is booked. `GET /v1/appointment_slots` offers nothing sooner.
+             * @example 4
+             */
+            minimum_notice_hours: number;
+            /**
+             * @description How far ahead a visit can be booked.
+             * @example 14
+             */
+            booking_horizon_days: number;
+            /**
+             * @description How long a new slot hold from `POST /v1/slot_reservations` lasts before it is released. A hold keeps the `expires_at` it was created with.
+             * @example 15
+             */
+            reservation_ttl_minutes: number;
+            /**
+             * @description How long before `starts_at` the join window opens. This is the gap between `patient_join.opens_at` and `starts_at` on an appointment.
+             * @example 10
+             */
+            join_opens_before_minutes: number;
+            /**
+             * @description How long after `starts_at` the patient can still start joining. A patient who has not joined by then is recorded as a no-show.
+             * @example 10
+             */
+            grace_window_minutes: number;
+            /**
+             * @description How long before `starts_at` you can still cancel or reschedule a visit. This sets `cancellation_closes_at` on an appointment. `0` means no notice is required.
+             * @example 4
+             */
+            cancellation_notice_hours: number;
+            /**
+             * @description How long after a canceled or missed visit Lithos waits for a rebooking before it sends `encounter.abandoned`, and how often it sends it again.
+             * @example 72
+             */
+            abandonment_threshold_hours: number;
+            /**
+             * @description How long after a canceled or missed visit Lithos cancels an encounter with no new booking, with `cancellation_reason: "visit_not_booked"`. `encounter.abandoned` carries the date as `abandonment_cancelable_from`. Always later than `abandonment_threshold_hours`.
+             * @example 336
+             */
+            abandonment_cancel_after_hours: number;
+        };
+        /** @description How the patient join page presents your organization. Each field is set when Lithos has saved it for you; the page uses a Lithos default for the rest. */
+        OrganizationBranding: {
+            /**
+             * Format: email
+             * @description The support address the join page shows.
+             * @example help@vera.example
+             */
+            support_email: string | null;
+            /**
+             * @description The support number the join page shows, in E.164.
+             * @example +15555550100
+             */
+            support_phone: string | null;
+            /**
+             * @description An https URL, or an inline `data:image/...;base64,` image.
+             * @example https://vera.example/logo.svg
+             */
+            logo_url: string | null;
+            /**
+             * @description Six-digit hex. Colors the join page buttons.
+             * @example #1f3a5f
+             */
+            brand_color: string | null;
+            /**
+             * @description Six-digit hex. Colors the thin line across the top of the join page.
+             * @example #f2b441
+             */
+            accent_color: string | null;
+            /**
+             * @description Your page where a patient reschedules or cancels. `{appointment_id}` and `{patient_external_id}` are filled in per visit. When it is set, the join page links there. When it is null, the patient reschedules, cancels or books a new visit on the join page itself.
+             * @example https://app.vera.example/visits/{appointment_id}/manage
+             */
+            manage_visit_url_template: string | null;
+        };
+        /** @description A protocol available to your organization, in the deprecated `care_plan_categories` shape. */
+        OrganizationCarePlanCategory: {
+            /**
+             * @description The protocol slug.
+             * @example weight_management
+             */
+            category: string;
+            /** @example Weight management */
+            name: string;
+        };
+        /** @description Where your patients join their video visits. To serve the join page from your own domain, ask Lithos to add it, then create a CNAME record from that domain to `cname_target` and tell your Lithos contact. Lithos checks the record and sets `custom_domain_status`. */
+        OrganizationPatientJoin: {
+            /**
+             * @description The Lithos host join links use while you have no verified custom domain.
+             * @example patient-sandbox.lithoshealth.com
+             */
+            default_host: string;
+            /**
+             * @description Your own hostname for the join page, set when Lithos adds it for you.
+             * @example visit.verahealth.com
+             */
+            custom_domain: string | null;
+            /**
+             * @description Set with `custom_domain`. `pending` until Lithos checks the record. `verified` once the CNAME points at `cname_target`; join links then use your domain. `failed` when the last check did not pass.
+             * @example pending
+             * @enum {string|null}
+             */
+            custom_domain_status: "pending" | "verified" | "failed" | null;
+            /**
+             * @description Set when the last DNS check failed. `cname_missing`: there is no CNAME record. `cname_mismatch`: the CNAME points somewhere else. `dns_error`: the lookup did not complete. When `custom_domain_status` is `failed` and this field is null, the record passed but Lithos could not set the domain up on its side. Contact Lithos. After you fix a record, ask your Lithos contact to check it again.
+             * @example null
+             * @enum {string|null}
+             */
+            custom_domain_failure_reason: "cname_missing" | "cname_mismatch" | "dns_error" | null;
+            /**
+             * Format: date-time
+             * @description Set when the CNAME check passed.
+             * @example null
+             */
+            custom_domain_verified_at: string | null;
+            /**
+             * @description The hostname your CNAME record must point at.
+             * @example patient-sandbox.lithoshealth.com
+             */
+            cname_target: string;
+        };
+        /** @description A protocol available to your organization. */
+        OrganizationProtocol: {
+            /**
+             * @description The protocol slug. Send it as `protocol` on `POST /v1/care_plans`.
+             * @example weight_management
+             */
+            protocol: string;
+            /** @example Weight management */
+            name: string;
+        };
+        Pagination: {
+            /**
+             * @description Opaque cursor for the next page; `null` when `has_more` is `false`.
+             * @example eyJpZCI6ImVuY190ZXN0XzAxSFhFTjFBMkIzQzRENUU2RjdHOEg5SktNIn0
+             */
+            next_cursor: string | null;
+            /**
+             * @description True if more pages exist.
+             * @example true
+             */
+            has_more: boolean;
         };
         Patient: {
             /**
@@ -2456,114 +5426,155 @@ export interface components {
             /** @description The clinician this patient is with, when that clinician can currently see the patient in the state they live in. Set when the patient's first encounter is completed. Always `null` if your organization doesn't keep each patient with one clinician. */
             assigned_clinician: components["schemas"]["Clinician"] | null;
         };
+        PatientCreate: {
+            /**
+             * @description Your own immutable identifier for this patient, unique within your organization. Optional. An empty string counts as no identifier and is stored as `null`.
+             * @example user_2718281828
+             */
+            external_id?: string;
+            /** @example Avery */
+            first_name: string;
+            /** @example Chen */
+            last_name: string;
+            /**
+             * Format: date
+             * @description Calendar date. As `YYYY-MM-DD`. A day that does not exist returns 422 `validation.failed`. A patient outside a protocol's age range is ruled out; see each protocol's [`patient_requirements`](#tag/protocols/GET/v1/protocols/{protocol}/intake).
+             * @example 1989-04-12
+             */
+            date_of_birth: string;
+            /**
+             * @description Patient's sex assigned at birth. Some protocols treat one sex only; see each protocol's [`patient_requirements`](#tag/protocols/GET/v1/protocols/{protocol}/intake).
+             * @example female
+             * @enum {string}
+             */
+            sex: "female" | "male";
+            address: components["schemas"]["Address"];
+            /**
+             * Format: email
+             * @description Unique within your organization, ignoring case. An email that belongs to another of your patients returns `422 validation.failed` at `/email`.
+             * @example avery.chen@example.com
+             */
+            email: string;
+            /**
+             * @description Phone number. Spaces, dashes, dots and parentheses are allowed. A leading `+` keeps the country code you send. Without a leading `+`, the number is read as a US number. `(512) 555-0147`, `512-555-0147` and `5125550147` all return as `+15125550147`. `+44 20 7183 8750` returns as `+442071838750`. Responses always use E.164: `+` and country code, followed by the number. A value that is not a phone number, such as `555-1234`, returns `422 validation.failed` at `/phone`.
+             * @example +14155550143
+             */
+            phone: string;
+            /**
+             * Format: date-time
+             * @description When the patient affirmed telehealth consent. ISO 8601 date-time with `Z` or an offset, for example `2026-09-22T14:30:00Z`.
+             * @example 2026-04-29T17:42:00Z
+             */
+            telehealth_consented_at: string;
+            /**
+             * Format: date-time
+             * @description When you verified the patient's identity at intake. ISO 8601 date-time with `Z` or an offset, for example `2026-09-22T14:30:00Z`.
+             * @example 2026-04-29T17:42:00Z
+             */
+            identity_verified_at: string;
+            /**
+             * @description Whether the patient attested to being enrolled in government insurance (Medicaid / Medicare / Tricare). `true` rules the patient out for every protocol.
+             * @example false
+             */
+            enrolled_in_government_insurance: boolean;
+            /** @description The patient's US time zone, as an IANA name. Optional. Leave it out or send `null` and Lithos looks it up from `address.postal_code`, and again whenever the address changes. A zone you send stays through address changes. A name not in `PatientTimeZone` returns `422 validation.failed`. */
+            time_zone?: components["schemas"]["PatientTimeZone"] | null;
+        };
         PatientListResponse: {
             data: components["schemas"]["Patient"][];
             pagination: components["schemas"]["Pagination"];
         };
-        /** @description One strength rung in a catalog treatment's dosing ladder. The `default_*` fields are catalog templates the clinician may override per-Rx at completion — they default the Prescription, they don't constrain it. */
-        CatalogTreatmentDosage: {
-            /** @example dose_test_01HXDS1A2B3C4D5E6F7G8H9JKM */
-            id: string;
+        /** @description The care-team message relayed to the patient when the encounter is completed. */
+        PatientMessage: {
             /**
-             * @description Strength label (e.g. `0.25mg`, `1mg`). Free-form per dose.
-             * @example 0.5mg
+             * @description The message in Markdown. Messages use paragraphs, bold, italic, bullet and numbered lists, and links. Some messages contain other Markdown formatting, such as headings or tables.
+             * @example Hi Avery,
+             *
+             *     Take **0.25 mg** *once a week*.
+             *
+             *     - Inject on the same day each week
+             *     - Keep it in the fridge
+             *
+             *     1. Read the [guide](https://example.com/guide)
              */
-            strength: string;
+            body: string;
             /**
-             * @description Catalog default amount dispensed per fill, counted in `quantity_unit`. May be fractional (e.g. `2.5` Milliliter).
-             * @example 1
+             * @description The same message as `body`, converted to plain text. Always present when `patient_message` is present. See [Encounters](#tag/encounters) for the conversion rules and an example.
+             * @example Hi Avery,
+             *
+             *     Take 0.25 mg once a week.
+             *
+             *     Inject on the same day each week
+             *     Keep it in the fridge
+             *
+             *     1. Read the guide (https://example.com/guide)
              */
-            default_quantity: number;
+            body_text: string;
+            /** @description Files to relay alongside the message. Empty when there are none. */
+            attachments: components["schemas"]["Document"][];
+        };
+        PatientSearch: {
             /**
-             * @description What one unit of the quantity is (pen, vial, milliliter, tablet…). One of the NCPDP SCRIPT quantity units of measure that US e-prescribing uses.
-             * @example Pen
+             * @description Search text. Must contain more than spaces. For names, every word must appear anywhere in the first and last names, in any order. For example, `natarajan priya` or `ataraj` finds Priya Natarajan. Email matches the start of the address. You can also search by Lithos patient ID (`pat_...`). Name, email and Lithos patient ID matches ignore case. Your own `external_id` must match the whole value exactly, including case and spaces.
+             * @example Avery Chen
+             */
+            query: string;
+            /**
+             * @description Page size. Defaults to 25, maximum 100.
+             * @default 25
+             */
+            limit: number;
+            /** @description Opaque cursor from the previous response's `pagination.next_cursor`. */
+            cursor?: string;
+        };
+        /**
+         * @description A time zone US ZIP codes serve, as an IANA name: the states, Puerto Rico, the US Virgin Islands, the Pacific territories and the freely associated states. Lithos may add zones to this list, so treat a value you don't recognize as a plain IANA name.
+         * @example America/Chicago
+         * @enum {string}
+         */
+        PatientTimeZone: "America/Adak" | "America/Anchorage" | "America/Boise" | "America/Chicago" | "America/Denver" | "America/Detroit" | "America/Indiana/Indianapolis" | "America/Indiana/Knox" | "America/Indiana/Marengo" | "America/Indiana/Petersburg" | "America/Indiana/Tell_City" | "America/Indiana/Vevay" | "America/Indiana/Vincennes" | "America/Indiana/Winamac" | "America/Juneau" | "America/Kentucky/Louisville" | "America/Kentucky/Monticello" | "America/Los_Angeles" | "America/Menominee" | "America/Metlakatla" | "America/New_York" | "America/Nome" | "America/North_Dakota/Beulah" | "America/North_Dakota/Center" | "America/North_Dakota/New_Salem" | "America/Phoenix" | "America/Puerto_Rico" | "America/Sitka" | "America/St_Thomas" | "America/Yakutat" | "Pacific/Chuuk" | "Pacific/Guam" | "Pacific/Honolulu" | "Pacific/Kosrae" | "Pacific/Kwajalein" | "Pacific/Majuro" | "Pacific/Pago_Pago" | "Pacific/Palau" | "Pacific/Pohnpei" | "Pacific/Saipan" | "Pacific/Wake";
+        /** @description Partial update. Send only the fields you want to change. `external_id`, `identity_verified_at` and `enrolled_in_government_insurance` are set at creation and can't be changed: sending `external_id` returns `422 patient.immutable_field`, and the other two return `422 validation.failed`. */
+        PatientUpdate: {
+            /** @example Avery */
+            first_name?: string;
+            /** @example Chen */
+            last_name?: string;
+            /**
+             * Format: date
+             * @description Calendar date. As `YYYY-MM-DD`.
+             * @example 1989-04-12
+             */
+            date_of_birth?: string;
+            /**
+             * @example female
              * @enum {string}
              */
-            quantity_unit: "Each" | "Milliliter" | "Gram" | "Applicator" | "Blister" | "Caplet" | "Capsule" | "Film" | "Gum" | "Implant" | "Insert" | "Kit" | "Lancet" | "Lozenge" | "Packet" | "Pad" | "Patch" | "Pen Needle" | "Ring" | "Sponge" | "Stick" | "Strip" | "Suppository" | "Swab" | "Tablet" | "Troche" | "Wafer" | "Carton" | "Pen" | "Syringe" | "Vial" | "Auto-injector" | "Tube" | "Bottle" | "Inhaler" | "Aerosol" | "Can" | "Spray" | "Drop";
+            sex?: "female" | "male";
+            address?: components["schemas"]["Address"];
             /**
-             * @description Catalog default supply window in days.
-             * @example 28
+             * Format: email
+             * @description Unique within your organization, ignoring case. An email that belongs to another of your patients returns `422 validation.failed` at `/email`.
+             * @example avery.chen@example.com
              */
-            default_days_supply: number;
+            email?: string;
             /**
-             * @description Catalog default SIG (patient-facing instructions).
-             * @example Inject 0.5mg subcutaneously once weekly.
+             * @description Phone number. Spaces, dashes, dots and parentheses are allowed. A leading `+` keeps the country code you send. Without a leading `+`, the number is read as a US number. `(512) 555-0147`, `512-555-0147` and `5125550147` all return as `+15125550147`. `+44 20 7183 8750` returns as `+442071838750`. Responses always use E.164: `+` and country code, followed by the number. A value that is not a phone number, such as `555-1234`, returns `422 validation.failed` at `/phone`.
+             * @example +14155550199
              */
-            default_instructions: string;
+            phone?: string;
             /**
-             * @description Patient-readable description of this dose / titration stage.
-             * @example Wegovy titration week 5-8.
+             * Format: date-time
+             * @description Re-affirmation timestamp.
+             * @example 2026-06-01T09:00:00Z
              */
-            description: string;
-        };
-        /** @description The shape returned by `GET /v1/catalog_treatments` and `GET /v1/catalog_treatments/:id` — what `catalog_treatment_id` resolves to. Carries the underlying medication's brand, form, and packaging flattened inline, plus the full `dosages[]` ladder so you can display the titration schedule. */
-        CatalogTreatmentDetail: {
-            /** @example wegovy-auto-injector */
-            id: string;
-            /** @example Wegovy */
-            name: string;
-            /** @example Wegovy weight-management program. */
-            description: string;
+            telehealth_consented_at?: string;
             /**
-             * @example active
-             * @enum {string}
+             * @description Patient height in whole centimeters. Captured at the first weight-management intake; send here to correct it.
+             * @example 170
              */
-            status: "active" | "discontinued";
-            /**
-             * @description Brand name of the underlying medication. `null` for compounded or generic-only formulations.
-             * @example Wegovy
-             */
-            brand_name: string | null;
-            /**
-             * @description Dosage form / route of the underlying medication.
-             * @example subcutaneous_injection
-             * @enum {string}
-             */
-            form: "subcutaneous_injection" | "oral_tablet" | "oral_capsule" | "topical_cream" | "sublingual_tablet" | "other";
-            /**
-             * @description SKU-level packaging of the underlying medication.
-             * @example prefilled_pen
-             * @enum {string}
-             */
-            presentation: "prefilled_pen" | "auto_injector" | "vial" | "multidose_pen" | "tablet" | "capsule" | "oral_solution" | "sublingual_tablet" | "cream" | "gel" | "patch" | "prefilled_syringe" | "other";
-            /**
-             * @description The clinical categories your organization offers this treatment under. A CarePlan is scoped to one category and accepts only treatments whose `categories` include it. Pass one of these as `category` when creating a CarePlan.
-             * @example [
-             *       "weight_management"
-             *     ]
-             */
-            categories: string[];
-            /** @description Strength rungs ordered starter-dose-first (lowest titration rung up to maintenance). Empty array if no dosages are catalogued yet for this catalog treatment. */
-            dosages: components["schemas"]["CatalogTreatmentDosage"][];
-        };
-        /** @description Cursor-paginated page of catalog treatments available to the caller. */
-        CatalogTreatmentListResponse: {
-            data: components["schemas"]["CatalogTreatmentDetail"][];
-            pagination: components["schemas"]["Pagination"];
-        };
-        /** @description The pharmacy fulfilling this order. */
-        OrderPharmacy: {
-            /** @example Walgreens #1234 */
-            name: string;
-            address: components["schemas"]["Address"];
-        };
-        /** @description Pharmacy-reported fulfillment progress. Null until the pharmacy first reports on the order — and stays null for an order fulfilled outside the pharmacy network. */
-        OrderFulfillment: {
-            /**
-             * @description Where the pharmacy has the order, as an open set — new values may appear without notice, so treat unrecognized ones as "in progress". Mail orders move through `sent`, `received`, `filling`, `shipped`, `delivered`; pickup orders through `sent`, `received`, `ready`, `picked_up`. How far a given pharmacy reports varies — some stop at `received`.
-             * @example shipped
-             */
-            status: string;
-            /**
-             * @description Shipping carrier, set once a mail order ships. Always null for pickup orders.
-             * @example USPS
-             */
-            carrier: string | null;
-            /**
-             * @description Carrier tracking number, set once a mail order ships. Always null for pickup orders.
-             * @example 9400111899560000000000
-             */
-            tracking_number: string | null;
+            height_cm?: number;
+            /** @description The patient's US time zone, as an IANA name. A zone you send stays when the address changes, even if it is the one Lithos looked up. Send `null` to have Lithos look it up from `address.postal_code` again. */
+            time_zone?: components["schemas"]["PatientTimeZone"] | null;
         };
         /** @description A clinical prescription line item. The treatment is referenced by `catalog_treatment_id` (the slug); fetch the full CatalogTreatment (name + Medication) from `GET /v1/catalog_treatments/:id`. `strength` is a flat string lifted from the internal Dosage row; the catalog defaults and titration rank stay clinician-internal. */
         Prescription: {
@@ -2643,841 +5654,10 @@ export interface components {
             data: components["schemas"]["Prescription"][];
             pagination: components["schemas"]["Pagination"];
         };
-        Order: {
-            /** @example ord_test_01HXR1A2B3C4D5E6F7G8H9JKMN */
-            id: string;
-            /** @example enc_test_01HXEN1A2B3C4D5E6F7G8H9JKM */
-            encounter_id: string;
-            /** @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
-            patient_id: string;
-            /**
-             * @description Order status. `processing` is Lithos routing the order to a pharmacy; `placed` means the pharmacy accepted it and it sits in their queue. A rerouted order returns to `processing` until the next pharmacy accepts. `completed` means the patient has the medication.
-             * @example placed
-             * @enum {string}
-             */
-            status: "pending" | "processing" | "placed" | "completed" | "canceled";
-            /**
-             * Format: date-time
-             * @example 2026-04-30T10:15:00Z
-             */
-            created_at: string;
-            /**
-             * Format: date-time
-             * @example 2026-04-30T15:30:00Z
-             */
-            updated_at: string;
-            /**
-             * Format: date-time
-             * @description When routing last began (`processing`). Survives later transitions; a reroute refreshes it.
-             * @example null
-             */
-            processing_at: string | null;
-            /**
-             * Format: date-time
-             * @description When the pharmacy most recently accepted the order (`placed`). Survives later transitions — read `status` for the current state, not this stamp. A reroute that lands at a new pharmacy refreshes it.
-             * @example null
-             */
-            placed_at: string | null;
-            /**
-             * Format: date-time
-             * @example null
-             */
-            completed_at: string | null;
-            /**
-             * Format: date-time
-             * @example null
-             */
-            canceled_at: string | null;
-            /** @description The dispensing pharmacy, always with its address. When it is set depends on how the order is routed — it may be there as soon as the order is placed, or not until the patient picks a pharmacy. An order fulfilled outside a pharmacy keeps it `null`. */
-            pharmacy: components["schemas"]["OrderPharmacy"] | null;
-            /** @description Pharmacy-reported fulfillment progress — shipment status and tracking for mail orders, pickup readiness for pickup orders. Null while no fulfillment snapshot is available. */
-            fulfillment: components["schemas"]["OrderFulfillment"] | null;
-            /** @description Destination address snapshot captured at order create time. Immutable on the Order — even if the patient's address book changes later, the historical Order keeps the address it shipped to. */
-            shipping_address: components["schemas"]["Address"];
-            /** @description The clinical line items dispensed in this order. */
-            prescriptions: components["schemas"]["Prescription"][];
-        };
-        OrderListResponse: {
-            data: components["schemas"]["Order"][];
-            pagination: components["schemas"]["Pagination"];
-        };
-        /** @description Request body for creating an encounter against a care plan. */
-        EncounterCreate: {
-            /**
-             * @description Patient this encounter belongs to.
-             * @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ
-             */
-            patient_id: string;
-            /**
-             * @description CarePlan this encounter belongs to.
-             * @example cpl_test_01HXEN1A2B3C4D5E6F7G8H9JKM
-             */
-            care_plan_id: string;
-            /** @description The patient's intake submission. */
-            intake_form: {
-                /** @description The patient's intake responses. Validated against the schema for the care plan's category and encounter type — see the Intake Schemas guide. */
-                data: {
-                    [key: string]: unknown;
-                };
-            };
-            /** @description Clinical requests to act on for this encounter. An encounter on a `pending_review` plan (the plan's first encounter) must contain only `add` items. */
-            requested_treatments: components["schemas"]["RequestedTreatment"][];
-            /**
-             * @description Books the first visit in the same call. Required when the encounter would be `sync` (`422 reservation_token.required` without it), and refused on an `async` one. The `reservation_token` returned when you held the slot. The hold must still be active, and must have been taken for this `patient_id` and `care_plan_id`. With it, the `Idempotency-Key` header is required. If the booking is refused, no encounter is created: `slot.taken` or `slot_reservation.not_active` (409), `slot_reservation.encounter_mismatch` or `clinician.not_licensed_in_state` (422), `slot_reservation.rescheduling_mismatch` (422) for a hold taken to reschedule a visit, and `encounter.not_bookable` (422) when the encounter would be `async` and needs no visit. On success the encounter comes back with `latest_appointment` booked.
-             * @example eyJyc3YiOiJyc3ZfdGVzdF8wMUhYUlMxQTJCM0M0RDVFNkY3RzhIOUpLTSJ9--0123456789abcdef
-             */
-            reservation_token?: string;
-        };
-        Encounter: {
-            /**
-             * @description Lithos encounter identifier. Sandbox IDs include `_test_`.
-             * @example enc_test_01HXEN1A2B3C4D5E6F7G8H9JKM
-             */
-            id: string;
-            /** @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
-            patient_id: string;
-            /**
-             * @description The CarePlan this encounter advances. Required on every encounter.
-             * @example cpl_test_01HXEN1A2B3C4D5E6F7G8H9JKM
-             */
-            care_plan_id: string;
-            /**
-             * @description Whether this is the care plan's first encounter (`initial`) or a `follow_up`.
-             * @example initial
-             * @enum {string}
-             */
-            encounter_type: "initial" | "follow_up";
-            /**
-             * @description How the encounter is conducted. `sync` means the patient's state requires a live video visit at this stage of the care plan, and a completed appointment is needed before the encounter can complete. `async` is a store-and-forward review. Set when the encounter is created.
-             * @example async
-             * @enum {string}
-             */
-            modality: "async" | "sync";
-            /**
-             * @description Whether to offer the patient a time. A `sync` encounter is created with its first visit booked, so this is `true` when the most recent booking was canceled or missed. False on every `async` encounter, and false once the encounter itself is `canceled` or `completed` — a closed encounter can never take another visit, whatever its most recent booking says. Otherwise it reads the most recent booking only, so an open encounter whose visit already happened reads `true` again once a later booking is canceled — the visit that happened still counts, and the encounter can still complete.
-             * @example false
-             */
-            needs_appointment: boolean;
-            /** @description The most recent appointment for this encounter, in any status. `null` until one is booked. Read `patient_join` off it to drive the join button; the full history is at `GET /v1/encounters/{encounter_id}/appointments`. */
-            latest_appointment: components["schemas"]["Appointment"] | null;
-            /**
-             * @description Encounter status. Terminal states are `completed` (the clinician signed off the review) and `canceled`. `completed` does not imply the patient was approved for treatment — the clinical verdict is on the care plan.
-             * @example pending_review
-             * @enum {string}
-             */
-            status: "pending_review" | "in_review" | "escalated" | "completed" | "canceled";
-            /**
-             * @description Why the encounter is paused. Populated only when `status` is `escalated`; `null` otherwise.
-             * @example null
-             * @enum {string|null}
-             */
-            escalation_reason: "patient_information_required" | null;
-            /**
-             * Format: date-time
-             * @example 2026-04-29T18:02:11Z
-             */
-            created_at: string;
-            /**
-             * Format: date-time
-             * @example 2026-04-30T14:18:42Z
-             */
-            updated_at: string;
-            /**
-             * Format: date-time
-             * @description When the clinician signed off the encounter (status `completed`). `null` otherwise, including when `canceled`.
-             * @example null
-             */
-            completed_at: string | null;
-            /**
-             * Format: date-time
-             * @description When the encounter was canceled (status `canceled`). `null` otherwise.
-             * @example null
-             */
-            canceled_at: string | null;
-            intake_form: components["schemas"]["IntakeForm"];
-            care_plan: components["schemas"]["CarePlanSummary"];
-            /** @description The clinician this encounter belongs to. On a `sync` encounter the booking names them, so this is set as soon as the visit is booked — while `status` is still `pending_review` — and a reschedule to another clinician moves it. On an `async` encounter nothing books it, so it stays `null` until review starts. Either way it is the clinician who signs the encounter off. */
-            clinician: components["schemas"]["Clinician"] | null;
-            /**
-             * @description Whether the patient got the clinician they were already with. `kept` — that clinician reviewed it themselves. `not_kept` — somebody else did, so the patient dealt with a different person. Three things produce that: a colleague covered; the patient's clinician could no longer take them and this encounter was sent to a replacement instead; or nobody was licensed where the patient lives, so the encounter was open to anyone and `clinician` is `null`. All three are expected rather than failures, and none changes who the patient's clinician is. `null` — either nothing to keep, or nothing decided yet. Nothing to keep: a patient's first encounter, an organization with continuity of care switched off, or a `sync` encounter, whose clinician is settled when the visit is booked. Nothing decided yet: an encounter still awaiting review, which is the commonest reason you will see `null`. Read it with `status` to tell them apart. Recorded when the encounter is routed if the patient's clinician had already been replaced by then, and otherwise when the review is signed off. It describes what happened on THIS encounter, so reassigning the patient later cannot change it.
-             * @example null
-             * @enum {string|null}
-             */
-            continuity_of_care: "kept" | "not_kept" | null;
-            /** @description The self-describing request lines: each carries its action, verdict `status`, and the treatment(s) a granted line produced. */
-            requested_treatments: components["schemas"]["RequestedTreatmentLine"][];
-            /** @description Fulfillment orders generated when the encounter is completed. Empty array (`[]`) until the encounter is completed. */
-            orders: components["schemas"]["Order"][];
-            /** @description Lab requisitions the clinician signed with this encounter. Empty (`[]`) until the encounter is completed. Each entry gets a `download` once its PDF is ready. */
-            lab_requisitions: components["schemas"]["LabRequisition"][];
-            /** @description The care-team message to relay to the patient, set when the clinician completes the encounter. `null` until the encounter is completed. */
-            patient_message: components["schemas"]["PatientMessage"] | null;
-        };
-        /** @description What `POST /v1/encounters` would say about an encounter for this patient on this care plan, and what the encounter would need. Only checks that need no intake are made here. This is not insurance eligibility, and not a clinical judgment: the reviewing clinician decides whether the patient qualifies. */
-        EncounterPrecheck: {
-            /**
-             * @description `true` when `reasons` is empty: `POST /v1/encounters` will not refuse the encounter on any of the reasons listed here. Your request can still fail validation, for example on the intake.
-             * @example true
-             */
-            passed: boolean;
-            /** @description Why `POST /v1/encounters` would refuse the encounter. Empty when `passed` is `true`. Each `code` is the code `POST /v1/encounters` refuses with. It is a list so more reasons can be added. The answer is for a create without a `reservation_token`: with a slot hold, the held clinician takes the visit even if they stopped taking new encounters while the hold stood. */
-            reasons: {
-                /**
-                 * @description `care_plan.not_encounterable`: the care plan is neither `pending_review` nor `active`, so it cannot take a new encounter. An `in_review` plan takes follow-ups once it is `active` (the `care_plan.active` webhook). An `ineligible` or `canceled` plan never will. `encounter.initial_already_exists`: the care plan already has its initial encounter. `encounter.no_licensed_availability`: no Lithos clinician licensed in the patient's state can take the encounter right now, or, when it needs a live visit, none of them is taking visits.
-                 * @example encounter.no_licensed_availability
-                 * @enum {string}
-                 */
-                code: "care_plan.not_encounterable" | "encounter.initial_already_exists" | "encounter.no_licensed_availability";
-                /**
-                 * @description A sentence for your developers and logs. Write your own text for the patient.
-                 * @example No Lithos clinician licensed in TX is taking encounters right now.
-                 */
-                message: string;
-            }[];
-            /** @description What the encounter would need. Set when the care plan can take a new encounter; `null` for `care_plan.not_encounterable` and `encounter.initial_already_exists`. */
-            requirements: {
-                modality: {
-                    /**
-                     * @description How the encounter must be conducted. `sync` requires a live video visit. The encounter carries this value once created.
-                     * @example async
-                     * @enum {string}
-                     */
-                    value: "async" | "sync";
-                };
-            } | null;
-        };
-        /** @description One bookable start. Which clinician would take the visit is not part of the contract; it travels inside `slot_token`. */
-        AppointmentSlot: {
-            /**
-             * Format: date-time
-             * @description When the visit would start, as an RFC 3339 timestamp in UTC.
-             * @example 2026-03-09T13:00:00Z
-             */
-            starts_at: string;
-            /**
-             * @description How long the visit runs, from the organization's appointment settings.
-             * @example 15
-             */
-            duration_minutes: number;
-            /**
-             * @description `true` on the slot at the start the visit already has, in the reschedule grid (`GET /v1/appointments/{appointment_id}/reschedule_slots`), so the patient can keep their time. `false` on every other slot, and always `false` in `GET /v1/appointment_slots`.
-             * @example false
-             */
-            current: boolean;
-            /**
-             * @description Opaque, short-lived handle for this start. Present it to reserve the slot. It cannot be read or edited, and it expires 10 minutes after it was issued, so fetch slots again rather than caching them.
-             * @example ZXhhbXBsZS1zbG90LXRva2Vu--c2ln
-             */
-            slot_token: string;
-        };
-        /** @description The times a patient may be offered for a live video visit, deduplicated by start and ordered soonest first. */
-        AppointmentSlotsResponse: {
-            /** @description Empty when nothing is bookable; `reason` then says why. */
-            slots: components["schemas"]["AppointmentSlot"][];
-            /**
-             * @description Why `slots` is empty; null whenever it is not. `no_licensed_availability`: no active clinician licensed in the patient's state keeps hours, so another range will not help. `no_slots_in_range`: someone qualifies, but nothing lands inside the range asked for; see `next_available`.
-             * @enum {string|null}
-             */
-            reason: "no_licensed_availability" | "no_slots_in_range" | null;
-            /**
-             * Format: date-time
-             * @description With `no_slots_in_range`, the first bookable start after `to` (ISO-8601 UTC), or null when the organization's booking horizon is reached first. Null in every other case.
-             */
-            next_available: string | null;
-        };
-        /** @description Scripts the clinician sign-off. Omit `treatments` and `plan` (empty body) to approve every requested line and activate the plan. An `add` line that named no catalog treatment left the medication to the clinician, so name it in `dosage_ids` rather than omitting the body. */
-        SandboxComplete: {
-            /** @description Per-requested-treatment verdicts. A line you omit inherits the plan default — approved under an eligible plan, rejected under an ineligible one. */
-            treatments?: {
-                /** @description The `id` of one of this encounter's `requested_treatments[]`. Any other ID returns `422 validation.failed` at this field. */
-                requested_treatment_id: string;
-                /**
-                 * @description `approved` prescribes the requested medication — or, when the `add` named no catalog treatment, the one you give in `dosage_ids`; `modified` substitutes a different one; `rejected` declines the line.
-                 * @enum {string}
-                 */
-                status: "approved" | "modified" | "rejected";
-                /**
-                 * @description Required when `status` is `rejected`.
-                 * @enum {string}
-                 */
-                ineligibility_reason_code?: "clinical_contraindication" | "criteria_not_met" | "alternative_preferred" | "duplicate_therapy" | "not_available" | "other";
-                /** @description The exact dosages to prescribe for this line (each a rung of a catalog treatment, discoverable from `GET /v1/catalog_treatments`). Omit on an `approved` `add` or `switch` line to prescribe the medication it named at its starting rung, or on an `approved` `refill` to continue the patient's current rung. Required on `modified` — omitting it fails as `validation.failed` at this field. Also required on an `approved` line whose `add` named no catalog treatment, where omitting it fails as `sandbox.completion_invalid` rather than at this field. List several to bundle — e.g. approve the requested medication and add a supportive one. Every dosage must be available to your organization and in the plan's clinical category. */
-                dosage_ids?: string[];
-            }[];
-            /** @description The plan-level verdict. Omitted ⇒ eligible. */
-            plan?: {
-                /** @enum {string} */
-                eligibility_status: "eligible" | "ineligible";
-                /**
-                 * @description Required when `eligibility_status` is `ineligible`.
-                 * @enum {string}
-                 */
-                ineligibility_reason_code?: "clinical_contraindication" | "criteria_not_met" | "alternative_preferred" | "duplicate_therapy" | "not_available" | "other";
-            };
-            /** @description Lab requisitions to sign with this completion, one per `preset`. Each is created `approved` with its PDF queued, the same as a real sign-off, and fires `lab_requisition.issued` when the PDF is ready. Preset names and rules: see **Order lab requisitions** in the Sandbox overview. */
-            lab_orders?: {
-                /**
-                 * @description The preset to order, as a slug.
-                 * @example lipid-baseline-pcsk9
-                 */
-                preset: string;
-            }[];
-        };
-        /** @description Pauses the review for more information. */
-        SandboxEscalate: {
-            /**
-             * @description Why the review is paused.
-             * @example patient_information_required
-             * @enum {string}
-             */
-            escalation_reason: "patient_information_required";
-            /** @description The question relayed to the patient as the first message of an info-request inquiry. Required when `escalation_reason` is `patient_information_required`. */
-            message_for_patient?: string;
-        };
-        /** @description The patient's intake submission, embedded on the encounter. */
-        IntakeForm: {
-            /** @example itk_test_01HXEN1A2B3C4D5E6F7G8H9JKM */
-            id: string;
-            /** @description The intake responses, echoed back. Server-derived fields (e.g. `bmi`) are added; a consumed upload id (e.g. `full_body_photo_upload_id`) is replaced by its redeemed document reference (e.g. `full_body_photo_document_id`). */
-            data: {
-                [key: string]: unknown;
-            };
-        };
-        EncounterListResponse: {
-            data: components["schemas"]["Encounter"][];
-            pagination: components["schemas"]["Pagination"];
-        };
-        /** @description A request line on an encounter. Discriminated by `action`: `add` names a catalog treatment via `catalog_treatment_id` (or omits it to defer the choice to the clinician); `refill` names the existing line via `treatment_id`; `switch` names the line via `treatment_id` and the target catalog treatment via `catalog_treatment_id`. */
-        RequestedTreatment: components["schemas"]["RequestedTreatmentAdd"] | components["schemas"]["RequestedTreatmentLineAction"] | components["schemas"]["RequestedTreatmentSwitch"];
-        /**
-         * add
-         * @description Start a new treatment. Name the catalog treatment via `catalog_treatment_id` (slug) — it must not already have an active line in this plan. Omit `catalog_treatment_id` to let the reviewing clinician choose a treatment within the care plan's category (a "discretionary add"); the chosen catalog treatment is returned on the completed line's `treatments[]`.
-         */
-        RequestedTreatmentAdd: {
-            /**
-             * @description discriminator enum property added by openapi-typescript
-             * @enum {string}
-             */
-            action: "add";
-            /** @description The catalog treatment to start. Omit to defer the choice to the clinician. */
-            catalog_treatment_id?: string;
-        };
-        /**
-         * refill
-         * @description Act on an existing treatment, named by its `treatment_id` (read off the care-plan response). `refill` writes the next Rx on the line. The line must be active.
-         */
-        RequestedTreatmentLineAction: {
-            /**
-             * @description discriminator enum property added by openapi-typescript
-             * @enum {string}
-             */
-            action: "refill";
-            /** @description The active treatment to act on. */
-            treatment_id: string;
-        };
-        /**
-         * switch
-         * @description Switch an existing treatment (`treatment_id`) to a different catalog treatment (`catalog_treatment_id`, the target). The line keeps its identity; the target must not already have an active line.
-         */
-        RequestedTreatmentSwitch: {
-            /**
-             * @description discriminator enum property added by openapi-typescript
-             * @enum {string}
-             */
-            action: "switch";
-            /** @description The active treatment to switch. */
-            treatment_id: string;
-            /** @description The target catalog treatment to switch to. */
-            catalog_treatment_id: string;
-        };
-        /** @description One requested line plus its verdict. `treatments` is populated on a granted line (approved or modified; a treatment's presence signals eligibility); `ineligibility_reason_code` is present only on a rejected line. */
-        RequestedTreatmentLine: {
-            /** @description The requested treatment id. */
-            id: string;
-            /** @description The existing treatment this acts on (refill/switch); `null` for an add. */
-            treatment_id: string | null;
-            /**
-             * @description `add` / `refill` / `switch`.
-             * @enum {string}
-             */
-            action: "add" | "refill" | "switch";
-            /** @description The catalog treatment the line names: the one being added (`add`) or switched to (`switch`, same as the request), or the treatment's current catalog for `refill`. `null` on a discretionary add (the medication was deferred to the clinician). The actually prescribed catalog (a substitute, or the clinician's choice for a discretionary add) is on `treatments[]`. */
-            catalog_treatment_id: string | null;
-            /**
-             * @description The line verdict. `pending` until sign-off, then `approved` (prescribed as requested), `modified` (approved, but the clinician prescribed a different drug than the line named — compare `catalog_treatment_id` to `treatments[]`), or `rejected`.
-             * @enum {string}
-             */
-            status: "pending" | "approved" | "modified" | "rejected";
-            /**
-             * @description Coded reason a line was rejected. Maps onto a FHIR `medicationrequest-status-reason` code where one exists.
-             * @enum {string}
-             */
-            ineligibility_reason_code?: "clinical_contraindication" | "criteria_not_met" | "alternative_preferred" | "duplicate_therapy" | "not_available" | "other";
-            /** @description Treatment(s) the approval produced/continued. Empty on a pending or rejected line. */
-            treatments: components["schemas"]["RequestedTreatmentResult"][];
-        };
-        /** @description A treatment produced or continued by a granted requested line (approved or modified). */
-        RequestedTreatmentResult: {
-            /** @description Stable treatment id. Continues across a switch. */
-            treatment_id: string;
-            /** @description The catalog treatment this line is currently on. */
-            catalog_treatment_id: string;
-            /** @description The dosage the line is on — paired with `catalog_treatment_id`, so a completed line still reports the dosage it was last on. */
-            dosage_id: string | null;
-            /** @description The line's active Prescription id; `null` once completed. Fetch the full Prescription from the CarePlan read. */
-            current_prescription_id: string | null;
-            /**
-             * @description The line's refill state after this completion. A granted refill puts the line back to `not_eligible`; it becomes due again once the new prescription's order is placed.
-             * @enum {string}
-             */
-            refill_status: "eligible" | "not_eligible" | "pending";
-            /** Format: date-time */
-            refill_due_at: string | null;
-            /** @description Clinician note on this produced line (e.g. why it was added). Null when none. */
-            clinician_notes: string | null;
-        };
-        CarePlan: {
-            /** @example cpl_test_01HXEN1A2B3C4D5E6F7G8H9JKM */
-            id: string;
-            patient_id: string;
-            /**
-             * @description The clinical category this plan is scoped to (e.g. `weight_management`, `lipid_management`). Set at creation; every treatment in the plan belongs to this category. One of the `categories` on the catalog treatments your organization carries (see `GET /v1/catalog_treatments`).
-             * @example weight_management
-             */
-            category: string;
-            /**
-             * @description Plans start in `pending_review`. The plan moves to `in_review` when a clinician starts reviewing its initial encounter, then to `active` (eligible) or `ineligible` (with a reason) at sign-off.
-             * @enum {string}
-             */
-            status: "pending_review" | "in_review" | "active" | "ineligible" | "canceled";
-            /** @description Free-text clinician note recorded at sign-off (e.g. why the plan was marked ineligible). Null when none. */
-            clinician_notes: string | null;
-            /**
-             * @description Coded reason the plan is ineligible. Only present when `status` is `ineligible`; omitted in every other state. Maps onto a FHIR `medicationrequest-status-reason` code where one exists. Free-text elaboration is in `clinician_notes`.
-             * @enum {string}
-             */
-            ineligibility_reason_code?: "clinical_contraindication" | "criteria_not_met" | "alternative_preferred" | "duplicate_therapy" | "not_available" | "other";
-            /** Format: date-time */
-            created_at: string;
-            /** Format: date-time */
-            updated_at: string;
-            /**
-             * Format: date-time
-             * @description Set when the clinician declared the plan eligible at sign-off (`in_review` → `active`). Persists if a later follow-up moves the plan to `ineligible`. `null` on plans that were never activated.
-             */
-            active_at: string | null;
-            /**
-             * Format: date-time
-             * @description Set when the clinician declared the plan ineligible at sign-off. `null` unless `status` is `ineligible`.
-             */
-            ineligible_at: string | null;
-            /** @description The clinician who decided this plan. `null` until sign-off (while `pending_review` or `in_review`). */
-            clinician: components["schemas"]["Clinician"] | null;
-            /** @description One entry per treatment in the plan, including completed lines. */
-            treatments: components["schemas"]["CarePlanTreatmentEntry"][];
-        };
-        /** @description The owning CarePlan's current plan-level state, embedded on the encounter so the sign-off outcome is readable inline. The full plan (with `treatments[]`) is at `GET /v1/care_plans/{id}` via the encounter's `care_plan_id`. A live view, not a snapshot frozen at sign-off. */
-        CarePlanSummary: {
-            /**
-             * @description The plan's lifecycle status.
-             * @enum {string}
-             */
-            status: "pending_review" | "in_review" | "active" | "ineligible" | "canceled";
-            /**
-             * @description The clinical category the plan is scoped to.
-             * @example weight_management
-             */
-            category: string;
-            /** @description Free-text clinician note recorded at sign-off. Null when none. */
-            clinician_notes: string | null;
-            /**
-             * @description Coded reason the plan is ineligible. Only present when `status` is `ineligible`; omitted in every other state.
-             * @enum {string}
-             */
-            ineligibility_reason_code?: "clinical_contraindication" | "criteria_not_met" | "alternative_preferred" | "duplicate_therapy" | "not_available" | "other";
-        };
-        /** @description Request body for creating a CarePlan. Plans always start in `pending_review`. */
-        CarePlanCreate: {
-            patient_id: string;
-            /**
-             * @description The clinical category to scope the plan to. Must be a category your organization carries treatments in (one of the `categories` on `GET /v1/catalog_treatments`); otherwise the request is rejected with `category.unavailable`. Every treatment later added to the plan must belong to this category.
-             * @example weight_management
-             */
-            category: string;
-        };
-        CarePlanListResponse: {
-            data: components["schemas"]["CarePlan"][];
-            pagination: components["schemas"]["Pagination"];
-        };
-        /** @description A single treatment on a patient's CarePlan — the patient's line for one catalog treatment (`catalog_treatment_id`). This is what you read to track it and decide when to re-order: `GET /v1/care_plans/{id}` lists one entry per line in `treatments[]`, completed lines included, and each line's `refill_status` / `refill_due_at` tell you whether and when the patient is due for a refill. */
-        CarePlanTreatmentEntry: {
-            /** @description Stable identifier for the treatment. Persists across a switch (the line stays the same; `catalog_treatment_id` changes). */
-            treatment_id: string;
-            /** @description The catalog treatment the line is currently on — or was last on, for a completed line. */
-            catalog_treatment_id: string;
-            /** @description The dosage the line is on — paired with `catalog_treatment_id`, so a completed line still reports the dosage it was last on. */
-            dosage_id: string | null;
-            /**
-             * @description `active` while the line has an in-force Rx; `completed` once the line has ended.
-             * @enum {string}
-             */
-            status: "active" | "completed";
-            /** @description The line's active Prescription. `null` once the line is completed. */
-            current_prescription: components["schemas"]["Prescription"] | null;
-            /**
-             * @description `eligible` once `refill_due_at` has passed; `pending` while a refill or switch on this treatment is in review. Always `not_eligible` for a completed treatment. A stored value, rewritten when the line's order reaches `placed` / `completed` / `canceled`, when an encounter touching the line is signed off, and by a daily sweep. Becoming `eligible`, and the `pending` value, are set by that sweep — see the Refills guide.
-             * @enum {string}
-             */
-            refill_status: "eligible" | "not_eligible" | "pending";
-            /**
-             * Format: date-time
-             * @description When the refill window opens. Set once the active prescription's order has reached `placed` or `completed`, from that order's `completed_at` when the pharmacy reports it, else its `placed_at`, plus the days supply, minus your organization's refill lead days. A stored value, rewritten as that order moves and at encounter sign-off.
-             */
-            refill_due_at: string | null;
-        };
-        /** @description Metadata for a one-time-use upload slot. The actual bytes are not transmitted on this call. */
-        UploadCreate: {
-            /**
-             * @description Original filename, preserved on the durable Document.
-             * @example insurance-card-front.jpg
-             */
-            filename: string;
-            /**
-             * @description MIME type of the file, matched exactly: lowercase, no parameters. Today `image/jpeg`, `image/png`, `image/heic` or `application/pdf`; any other value returns `415 upload.unsupported_type`.
-             * @example image/jpeg
-             */
-            content_type: string;
-            /**
-             * @description Exact file size in bytes. Over the current limit (25 MB, 26,214,400 bytes, today) returns `413 upload.too_large`. Redeeming an upload whose bytes are a different size returns `422 upload.size_mismatch`.
-             * @example 184320
-             */
-            byte_size: number;
-            /**
-             * @description Base64-encoded MD5 digest of the file bytes (22 characters plus `==`); anything else returns `422 validation.failed`. Storage refuses a `PUT` whose bytes don't match it (`400 BadDigest`), and redeeming an upload whose bytes never arrived returns `422 upload.invalid_checksum`.
-             * @example n4bQgYhMfWWaL+qgxVrQFA==
-             */
-            checksum: string;
-        };
-        /** @description A one-time-use upload slot. `PUT` the file bytes to `upload_url` with `upload_headers`, then redeem `id` exactly once on the call that creates the resource (a document, an insurance card image, or an intake photo). The two steps run on separate clocks — see `upload_url_expires_at` and `expires_at`. */
-        Upload: {
-            /**
-             * @description Lithos upload ID. Single-use.
-             * @example upl_test_01HXNP1A2B3C4D5E6F7G8H9JKM
-             */
-            id: string;
-            /** @example insurance-card-front.jpg */
-            filename: string;
-            /** @example image/jpeg */
-            content_type: string;
-            /** @example 184320 */
-            byte_size: number;
-            /**
-             * @description Echoed back from the request. Base64-encoded MD5.
-             * @example n4bQgYhMfWWaL+qgxVrQFA==
-             */
-            checksum: string;
-            /**
-             * Format: date-time
-             * @description Redemption deadline. Redeem `id` before this timestamp, or the redeem call returns `410 upload.expired`. Longer than `upload_url_expires_at`, so a slot whose bytes are already uploaded survives a patient who takes their time.
-             * @example 2026-05-07T18:00:00Z
-             */
-            expires_at: string;
-            /**
-             * Format: date-time
-             * @description When `upload_url` stops accepting bytes. `PUT` before this timestamp; after it the storage backend rejects the request and you must reserve a new upload.
-             * @example 2026-04-30T19:00:00Z
-             */
-            upload_url_expires_at: string;
-            /**
-             * Format: date-time
-             * @example 2026-04-30T18:00:00Z
-             */
-            created_at: string;
-            /**
-             * @description Discriminator; always `upload`.
-             * @constant
-             */
-            object: "upload";
-            /**
-             * Format: uri
-             * @description Presigned object-storage URL. Send the file bytes here with `PUT`. Do not send Lithos credentials on this hop. Served from Google Cloud Storage, not from a Lithos hostname — allow it through any egress rules you apply.
-             * @example https://storage.googleapis.com/lithos-uploads/01HXUP1A2B3C4D5E6F7G8H9JKM?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=...
-             */
-            upload_url: string;
-            /**
-             * @description Headers to send on the `PUT` to `upload_url`. `Content-MD5` is signed and required — send it exactly as returned, and send bytes that match it, or object storage rejects the upload. `Content-Type` is the type you declared on the reservation and is only a recommendation: it is not part of the signature, so a client that omits it or sends a different default still succeeds. `Content-Disposition` sets the filename the file downloads under; like `Content-Type` it is not signed. Echo every header you receive rather than picking out the ones listed here.
-             * @example {
-             *       "Content-MD5": "n4bQgYhMfWWaL+qgxVrQFA==",
-             *       "Content-Disposition": "inline; filename=\"insurance-front.jpg\"; filename*=UTF-8''insurance-front.jpg",
-             *       "Content-Type": "image/jpeg"
-             *     }
-             */
-            upload_headers: {
-                [key: string]: string;
-            };
-        };
-        /**
-         * @description Document intent.
-         * @example lab_result
-         */
-        DocumentCategory: string;
-        /** @description A download envelope minted on every Document read. Don't cache — re-fetch the document when you need the file. */
-        DocumentDownload: {
-            /**
-             * Format: uri
-             * @description Presigned object-storage URL. `GET` to retrieve the file bytes.
-             * @example https://files.lithoshealth.com/documents/01HXDC1A2B3C4D5E6F7G8H9JKM?signature=...
-             */
-            url: string;
-            /**
-             * @description Always `GET`.
-             * @constant
-             */
-            method: "GET";
-            /**
-             * Format: date-time
-             * @description When `url` expires. Re-fetch the document for a new URL after it elapses.
-             * @example 2026-04-30T19:15:00Z
-             */
-            expires_at: string;
-        };
-        /** @description The care-team member who attached the document, named so it can be shown to the patient without a second lookup. */
-        DocumentUploader: {
-            /** @example staff_test_01HXNS1A2B3C4D5E6F7G8H9JKM */
-            id: string;
-            /** @example Jacob */
-            first_name: string;
-            /** @example Moore */
-            last_name: string;
-            /**
-             * @description Set when a clinician attached the document; `null` for the rest of the care team.
-             * @example MD
-             */
-            credentials: string | null;
-            /**
-             * @description Profile picture, `null` when none is set.
-             * @example https://workoscdn.com/images/v1/abc123
-             */
-            profile_picture_url: string | null;
-        };
-        /** @description Redeem a previously-created Upload and attach the file to the patient in the URL. */
-        DocumentCreate: {
-            /**
-             * @description ID of the Upload returned from `POST /v1/uploads`. Single-use.
-             * @example upl_test_01HXNP1A2B3C4D5E6F7G8H9JKM
-             */
-            upload_id: string;
-            category: components["schemas"]["DocumentCategory"];
-            /**
-             * @description Optional human-readable note about the document. Send null or leave it out for none.
-             * @example Insurance card front, captured during onboarding.
-             */
-            description?: string | null;
-        };
-        Document: {
-            /**
-             * @description Lithos document ID. Sandbox IDs include `_test_`.
-             * @example doc_test_01HXDC1A2B3C4D5E6F7G8H9JKM
-             */
-            id: string;
-            /**
-             * @description ID of the patient this document is attached to.
-             * @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ
-             */
-            patient_id: string;
-            category: components["schemas"]["DocumentCategory"];
-            /**
-             * @description Original filename, snapshot from the Upload.
-             * @example insurance-card-front.jpg
-             */
-            filename: string;
-            /** @example image/jpeg */
-            content_type: string;
-            /** @example 184320 */
-            byte_size: number;
-            /**
-             * @description Base64-encoded MD5, snapshot from the Upload.
-             * @example n4bQgYhMfWWaL+qgxVrQFA==
-             */
-            checksum: string;
-            /**
-             * @description Human-readable note supplied at creation. `null` if none.
-             * @example Insurance card front, captured during onboarding.
-             */
-            description: string | null;
-            /**
-             * Format: date-time
-             * @example 2026-04-30T18:00:30Z
-             */
-            created_at: string;
-            /**
-             * Format: date-time
-             * @example 2026-04-30T18:00:30Z
-             */
-            updated_at: string;
-            /**
-             * @description Discriminator; always `document`.
-             * @constant
-             */
-            object: "document";
-            download: components["schemas"]["DocumentDownload"];
-            /** @description The care-team member who attached the document. `null` when no person did — a file your own integration uploaded arrives over M2M, which carries no staff identity. */
-            uploaded_by: components["schemas"]["DocumentUploader"] | null;
-        };
-        DocumentListResponse: {
-            data: components["schemas"]["Document"][];
-            pagination: components["schemas"]["Pagination"];
-        };
-        /** @description The person whose name appears on the insurance card. When the patient is the policy holder, this matches the patient — but Lithos does not assume so; partners send the holder as printed on the card. `date_of_birth` is the holder's, not the patient's. */
-        InsuranceHolder: {
-            /** @example Avery */
-            first_name: string;
-            /** @example Chen */
-            last_name: string;
-            /**
-             * Format: date
-             * @description The holder's date of birth as printed on the card. As `YYYY-MM-DD`. `null` when not provided.
-             * @example 1989-04-12
-             */
-            date_of_birth?: string | null;
-            /**
-             * @description The patient's relationship to the policy holder.
-             * @example self
-             * @enum {string}
-             */
-            relationship: "self" | "spouse" | "parent" | "child" | "other";
-        };
-        /** @description Request body for creating an insurance record. Successful creation auto-deactivates the patient's previous `active` record. */
-        InsuranceCreate: {
-            /**
-             * @description Patient this insurance covers.
-             * @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ
-             */
-            patient_id: string;
-            /**
-             * @description Insurance payer (carrier) name as printed on the card.
-             * @example Aetna
-             */
-            payer_name: string;
-            /**
-             * @description Plan or product name on the card (e.g. `PPO 80/20`). Send `null` if absent.
-             * @example Aetna Choice POS II
-             */
-            plan_name?: string | null;
-            /**
-             * @description Member identifier as printed on the card. Format varies by payer (free-form).
-             * @example W123456789
-             */
-            member_id: string;
-            /**
-             * @description Group number as printed on the card. Send `null` if absent.
-             * @example 00123456
-             */
-            group_number?: string | null;
-            holder: components["schemas"]["InsuranceHolder"];
-            /**
-             * Format: date
-             * @description Coverage start date as printed on the card. As `YYYY-MM-DD`. Send `null` if absent.
-             * @example 2026-01-01
-             */
-            effective_from?: string | null;
-            /**
-             * Format: date
-             * @description Coverage end date as printed on the card. As `YYYY-MM-DD`. Send `null` if absent or open-ended.
-             * @example null
-             */
-            effective_until?: string | null;
-            /**
-             * @description Optional. Upload ID returned from `POST /v1/uploads` whose bytes become the insurance card's front image on this record. Single-use; validated against the declared checksum.
-             * @example upl_test_01HXNP1A2B3C4D5E6F7G8H9JKM
-             */
-            insurance_card_front_image_upload_id?: string;
-            /**
-             * @description Optional. Upload ID for the insurance card's back image. Same single-use semantics as the front image.
-             * @example upl_test_01HXNP2B3C4D5E6F7G8H9JKMNP
-             */
-            insurance_card_back_image_upload_id?: string;
-        };
-        /** @description A patient's medical insurance record. `status` is server-managed: every record is created `active`, and Lithos flips the previous active record to `inactive` (stamping `deactivated_at`) when a newer record is created for the same patient. */
-        Insurance: {
-            /**
-             * @description Lithos insurance identifier. Sandbox IDs include `_test_`.
-             * @example ins_test_01HXNS1A2B3C4D5E6F7G8H9JKM
-             */
-            id: string;
-            /**
-             * @description Patient this insurance covers.
-             * @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ
-             */
-            patient_id: string;
-            /**
-             * @description Lifecycle state. `active` is the patient's current coverage of record; `inactive` is a prior record replaced by a newer one. Server-managed — partners do not set or update this field.
-             * @example active
-             * @enum {string}
-             */
-            status: "active" | "inactive";
-            /**
-             * @description Insurance payer (carrier) name as printed on the card.
-             * @example Aetna
-             */
-            payer_name: string;
-            /**
-             * @description Plan or product name on the card. `null` when not provided.
-             * @example Aetna Choice POS II
-             */
-            plan_name: string | null;
-            /**
-             * @description Member identifier as printed on the card.
-             * @example W123456789
-             */
-            member_id: string;
-            /**
-             * @description Group number as printed on the card. `null` when not provided.
-             * @example 00123456
-             */
-            group_number: string | null;
-            /**
-             * Format: date
-             * @description Coverage start date as printed on the card. `null` when not provided.
-             * @example 2026-01-01
-             */
-            effective_from: string | null;
-            /**
-             * Format: date
-             * @description Coverage end date as printed on the card. `null` when not provided or open-ended.
-             * @example null
-             */
-            effective_until: string | null;
-            /**
-             * Format: date-time
-             * @description When this record was superseded by a newer insurance record for the same patient. `null` while `status` is `active`.
-             * @example null
-             */
-            deactivated_at: string | null;
-            /**
-             * Format: date-time
-             * @example 2026-04-29T17:45:00Z
-             */
-            created_at: string;
-            /**
-             * Format: date-time
-             * @example 2026-04-29T17:45:00Z
-             */
-            updated_at: string;
-            holder: components["schemas"]["InsuranceHolder"];
-            /** @description Fresh short-lived download envelope for the insurance card's front image. Re-minted on every `GET` — don't cache. `null` if no front image was supplied. */
-            insurance_card_front_image: components["schemas"]["DocumentDownload"] | null;
-            /** @description Fresh short-lived download envelope for the insurance card's back image. `null` if no back image was supplied. */
-            insurance_card_back_image: components["schemas"]["DocumentDownload"] | null;
-        };
-        InsuranceListResponse: {
-            data: components["schemas"]["Insurance"][];
-            pagination: components["schemas"]["Pagination"];
-        };
         /**
          * @description A payer pre-approval recorded against a patient's coverage. PAs are read-only — Lithos clinical operations submits the request out-of-band and records the outcome here. Appeals create new PA records that link back to the original via `appeal_of_id`.
          *
-         *     Approvals frequently carry conditions (e.g. diagnosis requirements) — these are surfaced in `conditions[]`. The patient's expected out-of-pocket cost at decision time is captured in `patient_responsibility` as a snapshot; for current real-time pricing at the pharmacy counter, use a separate benefit-check call (not yet exposed).
+         *     Approvals frequently carry conditions (e.g. diagnosis requirements) — these are surfaced in `conditions[]`. The patient's expected out-of-pocket cost at decision time is captured in `patient_responsibility` as a snapshot.
          *
          *     Fields populated only at decision time (`reference_number`, `effective_from`, `effective_until`, `conditions`, `patient_responsibility`, `denied_reason`, `decided_at`) are `null` while `status` is `pending`.
          */
@@ -3545,7 +5725,7 @@ export interface components {
             /** @description Constraints the payer attached to the approval. An empty array (`[]`) means approved without conditions. `null` until `status` is `approved` or `expired` (expired PAs retain the conditions of their last approval for historical reference). For denials, `null`. */
             conditions: {
                 /**
-                 * @description Constraint kind. Only `diagnosis_required` (patient must have one of `meta.icd10_codes`) is supported today. Additional constraint kinds will be added in non-breaking releases.
+                 * @description Constraint kind. `diagnosis_required`: the patient must have one of `meta.icd10_codes`. Accept kinds you do not know.
                  * @example diagnosis_required
                  * @enum {string}
                  */
@@ -3573,7 +5753,7 @@ export interface components {
                  */
                 currency: string;
                 /**
-                 * @description How the amount is calculated. Only `copay` (flat per-fill amount) is supported today. Other cost-share shapes (coinsurance, deductible, mixed) will be added in non-breaking releases as the vocabulary stabilizes.
+                 * @description How the amount is calculated. `copay`: a flat amount per fill. Accept types you do not know.
                  * @example copay
                  * @enum {string}
                  */
@@ -3590,519 +5770,708 @@ export interface components {
             data: components["schemas"]["PriorAuthorization"][];
             pagination: components["schemas"]["Pagination"];
         };
-        /** @description A short-lived link to the PDF. Don't store it; read the requisition again when you need a new one. */
-        LabRequisitionDownload: {
+        Protocol: {
             /**
-             * Format: uri
-             * @description Link to the PDF. Open it with a plain `GET`; no access token is needed. Works until `expires_at`.
-             * @example https://files.lithoshealth.com/lab-requisitions/01HXEVD489ABCDEFGHJKMNPQRS.pdf?signature=...
+             * @description Protocol slug. Pass it as `protocol` on `POST /v1/care_plans`.
+             * @example sermorelin
              */
-            url: string;
+            protocol: string;
             /**
-             * @description Always `GET`.
-             * @constant
+             * @description Protocol display name.
+             * @example Sermorelin
              */
-            method: "GET";
+            name: string;
             /**
              * Format: date-time
-             * @description When `url` stops working.
-             * @example 2026-07-16T14:20:00Z
+             * @description When the current intake versions took effect.
              */
-            expires_at: string;
+            effective_from: string;
+            /** @description When upcoming changes to this protocol's intakes take effect. `null` when none are announced. Read each intake for its next `protocol_version` and changes. */
+            next: components["schemas"]["ProtocolVersionSummary"] | null;
         };
-        /**
-         * @description A signed order for bloodwork. A clinician creates and signs it while completing an encounter, and Lithos then issues a PDF for the patient to take to the lab.
-         *
-         *     Requisitions are read-only; `lab_requisition.issued` tells you when the PDF is ready.
-         */
-        LabRequisition: {
+        /** @description How a computed value is worked out: a named calculation, never a formula. */
+        ProtocolCalculation: {
+            /** @description How the value is worked out. Each `op` says which other keys it has. `bmi`: the body mass index, weight in kilograms × 10000 ÷ height in centimeters², from the answers `weight_field` and `height_field`. Don't round it: compare the exact value, such as exactly 25 at 172 cm and 73.96 kg. When the intake has no `height_field` question, as on a follow-up, Lithos uses the height from the patient's initial intake. With no height or weight, or a height of 0, there is no value, and a check on it is false, as for a question not answered. With an answer of the wrong type, the value is unknown. Accept values you don't know: a rule that reads a value with an `op` you don't know is unknown. */
+            op: string;
+            /** @description For `bmi`: the answer key of the height in centimeters. */
+            height_field?: string;
+            /** @description For `bmi`: the answer key of the weight in kilograms. */
+            weight_field?: string;
+        };
+        /** @description A value Lithos works out from the answers. A rule reads it like an answer. */
+        ProtocolComputedField: {
+            /** @description The key a rule's `field` names, such as `bmi`. It is not an answer key: don't send it. */
+            key: string;
+            /** @description The value's type. `number` for `bmi`. */
+            type: string;
+            calculation: components["schemas"]["ProtocolCalculation"];
+        };
+        ProtocolIntake: {
             /**
-             * @description Lithos lab requisition identifier. Sandbox IDs include `_test_`.
-             * @example lbr_test_01HXEVD489ABCDEFGHJKMNPQRS
+             * @description Protocol slug.
+             * @example sermorelin
              */
-            id: string;
+            protocol: string;
+            /** @enum {string} */
+            encounter_type: "initial" | "follow_up";
             /**
-             * @description The patient the bloodwork is for. Always the care plan's patient.
-             * @example pat_test_01HXPT1A2B3C4D5E6F7G8H9JKM
+             * @description The protocol version these questions belong to. Use the same number for initial and follow-up intakes. Send it as `intake_form.protocol_version` with answers to these questions.
+             * @example 2
              */
-            patient_id: string;
+            protocol_version: number;
             /**
-             * @description The care plan this requisition belongs to.
-             * @example cpl_test_01HXCP1A2B3C4D5E6F7G8H9JKM
+             * Format: date-time
+             * @description When this intake version takes effect, or took effect.
              */
-            care_plan_id: string;
+            effective_from: string;
             /**
-             * @description The encounter the clinician signed this requisition in. `null` when the requisition was created outside an encounter.
-             * @example enc_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             * Format: date-time
+             * @description When Lithos published this intake version.
              */
-            encounter_id: string | null;
+            published_at: string;
+            /** @description The protocol version number that replaced this one before its effective date. A replaced version never takes effect or appears in `next`. `null` when this version was not replaced, including the current and next intake versions. */
+            superseded_by: number | null;
+            /** @description What this intake version changes compared with the previous version of this intake. Uses the same format, filtering and order as `next.changes`. Empty array for the first version. Read an earlier `protocol_version` with `version` to build the intake's changelog. */
+            changes: components["schemas"]["ProtocolIntakeChange"][];
+            patient_requirements: components["schemas"]["ProtocolPatientRequirements"];
+            lab_requirements: components["schemas"]["ProtocolLabRequirements"];
+            requested_dose_change: components["schemas"]["ProtocolRequestedDoseChange"];
+            /** @description Fields in question order. */
+            fields: components["schemas"]["ProtocolIntakeField"][];
+            /** @description Only with `rule_format=2026-12`; without it, the response has no `computed_fields`. The values Lithos works out from the answers, which a rule's `field` may name. They are not questions: don't ask or send them. Work each one out before you check the rules. Empty array when none. */
+            computed_fields?: components["schemas"]["ProtocolComputedField"][];
             /**
-             * @deprecated
-             * @description Same value as `preset`. Kept for integrations written before `preset` existed.
-             * @example lipid-baseline-pcsk9
-             */
-            panel: string;
-            /**
-             * @description The group of tests the clinician ordered, as a slug. Set when the requisition is signed and never changes afterwards.
-             * @example lipid-baseline-pcsk9
-             */
-            preset: string;
-            /** @description The tests on this requisition, each with its Labcorp and Quest test codes. Set when the requisition is signed and never changes afterwards. */
-            ordered_items: {
-                /**
-                 * @description Stable identifier for the test.
-                 * @example lipid_panel
-                 */
-                slug: string;
-                /**
-                 * @description Test name as printed on the PDF.
-                 * @example Lipid Panel
-                 */
-                display_name: string;
-                /**
-                 * @description Labcorp test code. `null` when there is none.
-                 * @example 303756
-                 */
-                labcorp_code: string | null;
-                /**
-                 * @description Quest test code. `null` when there is none.
-                 * @example 7600
-                 */
-                quest_code: string | null;
-            }[];
-            /**
-             * @description The ICD-10 diagnosis codes on the requisition.
+             * @description Each rule is a list of groups of keys. Send every key of at least one group of each rule. If missing answers leave no group complete for a rule, the request is refused; nothing is created or billed. For example, send the three pregnancy questions or the older single pregnancy answer. Empty list when none.
              * @example [
-             *       "E78.00",
-             *       "Z79.899"
+             *       [
+             *         [
+             *           "pregnant",
+             *           "breastfeeding",
+             *           "planning_pregnancy"
+             *         ],
+             *         [
+             *           "pregnancy"
+             *         ]
+             *       ]
              *     ]
              */
-            diagnosis_codes: string[];
+            one_of: string[][][];
+            /** @description JSON Schema (2020-12) for the answers. It checks the same types, bounds, allowed values, required fields, `required_when` and `one_of` as `POST /v1/encounters` checks on `intake_form.data`. It may leave out a `required_when` rule shown only with `rule_format=2026-12`. Its `allOf` also has `if`/`then` clauses for answers the protocol refuses together, such as an answer that must be left out, or two answers that disagree. For example, `already_on_glp1: true` is refused with `glp1_ever_used: false`. Extra keys are allowed. Passing it means the request will not be refused for a missing or invalid answer covered by the schema. It does not mean the patient is eligible. Some rules use several answers, the current date or the patient record, and the schema does not check them. A field's `max_date` gives the dates after today that are refused. Field descriptions give them. With `rule_format=2026-12`, `required_when` and `eligibility_fails_when` also give the rules on answers. `POST /v1/encounters` checks every `required_when` rule, including those the schema leaves out. For erectile dysfunction, a blood pressure reading older than 6 months is refused with `422 intake_form.schema_invalid`; nothing is created or billed. In version 2, a reading from 1 to 6 months old is accepted and goes to the clinician for a new one. A systolic reading under 90, or a reading above 170/110 (170/100 in version 2), rules every erectile dysfunction medication out. Sending such a reading is accepted and the encounter is created and billed. Validate with any JSON Schema validator, such as Ajv, before sending. */
+            json_schema: {
+                [key: string]: unknown;
+            };
+            /** @description Valid answers for this version. Includes every required answer and answers that keep the patient eligible. An `upload` answer is the placeholder `upl_test_00000000000000000000000000`. Replace it with the id of an upload you made with `POST /v1/uploads` before you send the answers. */
+            example: {
+                [key: string]: unknown;
+            };
+            /** @description The next intake version, its date and its changes. `null` when no upcoming changes to this intake are announced, and on the next intake version itself. */
+            next: components["schemas"]["ProtocolPendingVersion"] | null;
+        };
+        ProtocolIntakeChange: {
             /**
-             * @description `approved` means a clinician has signed the requisition; every requisition starts here. `canceled` means the care team withdrew it. `expired` means the `valid_through` date has passed. Whether the PDF is ready is a separate field, `pdf_status`.
-             * @example approved
+             * @description What changed: an optional or required field was added; a field became required or optional; a field was removed or replaced; an allowed value was added or removed; a range narrowed or widened; or a type, description, eligibility answer or rule changed. `hook_changed` means a rule not tied to one field changed. `condition_added` and `condition_removed` mean an `if`/`then` rule in `json_schema` was added or removed.
              * @enum {string}
              */
-            status: "approved" | "canceled" | "expired";
+            kind: "field_added" | "field_added_required" | "field_required" | "field_optional" | "field_removed" | "field_replaced" | "value_added" | "value_removed" | "range_narrowed" | "range_widened" | "type_changed" | "description_changed" | "outcome_changed" | "hook_changed" | "condition_added" | "condition_removed";
+            /** @description Encounter type affected. `null` for a change across encounter types. */
+            encounter_type: string | null;
+            /** @description Answer key affected. `null` for `hook_changed`, a change to a `one_of` rule, `condition_added` or `condition_removed`. */
+            field: string | null;
+            /** @description Details depend on `kind`. `field_replaced` has `replaced` (the old key) and `by` (replacement keys). `outcome_changed` has `from` and `to`: the field's `eligibility_fails_when` before and after. `hook_changed` has an empty object. For one field, `field_required` and `field_optional` have `{ "from": ..., "to": ... }`. Each side is `"required"`, `"optional"` or `{ "required_when": <rule> }`. Each rule in these details has the same shape as the field's rule and follows `rule_format`. For a `one_of` rule, `field_required` adds it and `field_optional` drops it. Details are `{ "one_of": [[key, ...], ...] }`: send every key of at least one group. `condition_added` and `condition_removed` have `condition`: the `if`/`then` clause, as in `json_schema.allOf`. `range_narrowed` and `range_widened` have `from` and `to`: the field's `min`, `max` and `min_items` that are set, before and after, such as `{ "from": { "min": 50, "max": 272 }, "to": { "min": 51, "max": 272 } }`. */
+            details: {
+                [key: string]: unknown;
+            };
+            /** @description When true, this change can cause an intake to be refused from the version's `effective_from`, unless your organization has an extension for this change. */
+            refuses_after_effective_date: boolean;
             /**
-             * @description Whether the PDF is ready: `queued` while Lithos produces it, `ready` once you can download it, `failed` if it could not be produced.
-             * @example ready
+             * @description A description of the change in plain words. Questions are named by their labels, followed by their keys in backticks. Read `kind`, `field` and `details` to act on the change.
+             * @example Send Has tried to kill themselves (`suicide_attempt_ever`) on the initial intake. It replaces Suicide attempt, over a year ago (`suicide_attempt_over_a_year_ago`). The old question is still accepted.
+             */
+            summary: string;
+        };
+        /** @description An expression on the intake's answers, and in a lab rule on the patient's lab results, with `rule_format=2026-12`. Only `op` is on every expression; each `op` says which other keys it has. A check names either `field`, an intake answer, or `test`, a lab result; `unit` comes only with `test`. Ignore other keys: no other key changes what an `op` means, and a new meaning comes as a new `op`. An expression is true, false or unknown. A check on a question that is not answered is false. It is unknown for an `op` you don't know, a malformed expression (a missing key, an `any` or `all` with no items in `args`, or a `not` without exactly one), or an answer of the wrong type. Compare answers in the types `json_schema` gives, so convert form input first: a number check on the text `"180"` is unknown. Numbers compare exactly, without rounding. `any` is true when one item is true, otherwise unknown when one is unknown, otherwise false. `all` is false when one item is false, otherwise unknown when one is unknown, otherwise true. `not` of unknown is unknown. */
+        ProtocolIntakeExpression: {
+            /** @description What the expression does. Checks read one intake answer, `field`, or one lab result, `test`, and compare it to `value`: `=`: the answer is `value`, of the same type, with no conversion: `false` never matches a missing answer, `null`, `0` or `"false"`. `includes`: the list answer contains `value`. `within_days`: the date answer is less than `value` days before today, the UTC date the intake is sent. `<`, `<=`, `>`, `>=`: the number answer compared to `value`, with the same symbols and meaning as `comparator` on a [lab result](#tag/lab-results). For example, `{ "op": ">=", "field": "blood_pressure_systolic", "value": 160 }` is true for 160 and false for 159. `field` may name one of the intake's `computed_fields`, such as `bmi`, instead of a question: work it out from the answers first, not rounded. For example, `{ "op": "<", "field": "bmi", "value": 25 }` is true at 161 cm and 64.8 kg, a BMI of 24.999…, and false at 64.8025 kg, exactly 25. A lab check names `test` and `unit` instead of `field`, and only a rule in `lab_requirements.rules` has one. For example, `{ "op": "<", "test": "ldl_c", "value": 50, "unit": "mg/dL" }` is true for an LDL-C of 48, or 50 with `comparator` `<`, and false for 50, or 40 with `comparator` `>`. Groups combine the expressions in `args`: `any` is true when one is true, `all` when every one is, and `not` has exactly one item in `args` and is true when that item is false. Groups can hold groups. Accept values you don't know: an expression with an unknown `op` is unknown. */
+            op: string;
+            /** @description For a check on an answer: the answer key it reads. */
+            field?: string;
+            /** @description For a lab check, instead of `field`: the test whose result it reads. The result is the patient's newest for `test` that has both a `value` and a `collected_on`, across their `ready` [lab results](#tag/lab-results): the latest `collected_on`, then the latest `ready_at`. With no such result, the check is false. A limit counts only when it settles the check: `<50` is under 50, and `>40` is not known to be. */
+            test?: components["schemas"]["LabTestCode"];
+            /**
+             * @description For a lab check only: the unit `value` is in, the test's own unit. It is the lab result's `unit`; a result in another unit makes the check unknown.
+             * @example mg/dL
+             */
+            unit?: string;
+            /** @description For a check: the value it compares the answer or the lab result to. For `within_days`, the number of days. A number may have decimals. */
+            value?: string | boolean | number;
+            /** @description For a group: the expressions it combines, at least one. `not` has exactly one. */
+            args?: components["schemas"]["ProtocolIntakeExpression"][];
+        };
+        ProtocolIntakeField: {
+            /** @description Answer key in `intake_form.data`. */
+            key: string;
+            /**
+             * @description Answer type. `number` accepts a JSON number, integer or not. `date` is YYYY-MM-DD. `string_list` is an array of strings. `object` is a JSON object with at least one key. The field's `description` says what to send. `upload` is an upload id from the Uploads API (`upl_…`).
+             * @enum {string}
+             */
+            type: "boolean" | "integer" | "number" | "string" | "date" | "string_list" | "object" | "upload";
+            /** @description When true, always send this answer. A missing required answer is refused; nothing is created or billed. */
+            required: boolean;
+            /** @description Send the field when this condition on other answers holds. `null` means no conditional requirement. Without `rule_format`, `{ "field": k, "equals": v }` tests equality, such as `{ "field": "ibd_diagnosis", "equals": true }`. `{ "field": k, "includes": v }` tests whether a list answer contains v, such as `{ "field": "comorbidities", "includes": "other" }`. `{ "any": [ … ], "text": "..." }` holds when any condition holds; `text` is optional, such as `{ "any": [{ "field": "ibd_diagnosis", "equals": true }] }`. With `rule_format=2026-12`, evaluate `when`. If true, the answer is required. If false, it is optional, subject to the restrictions in the question’s `description`. If unknown, ask the question. The value is then a [rule](#tag/intake-rules-reference). A missing answer when it is true is refused; nothing is created or billed. Example, one check: `{ "text": "`ibd_diagnosis` is true", "when": { "op": "=", "field": "ibd_diagnosis", "value": true } }`. Example, two answers together: `{ "text": "`on_bp_medicine` is true and `unlisted_bp_medicine` is not true", "when": { "op": "all", "args": [{ "op": "=", "field": "on_bp_medicine", "value": true }, { "op": "not", "args": [{ "op": "=", "field": "unlisted_bp_medicine", "value": true }] }] } }`. */
+            required_when: null | components["schemas"]["ProtocolIntakeRule"] | {
+                [key: string]: unknown;
+            };
+            /** @description Question and answer guidance. It gives the rules that use several answers, a value inside one answer, or the patient record. With `rule_format=2026-12`, `required_when` and `eligibility_fails_when` also give rules on several answers or on the current date. Read these rules for answers that are refused or rule the patient out. */
+            description: string;
+            /** @description Minimum numeric answer. `null` when unbounded. */
+            min: number | null;
+            /** @description Maximum numeric answer. `null` when unbounded. */
+            max: number | null;
+            /**
+             * @description Latest date for a `date` answer. `today`: a date after the day Lithos receives the intake is refused; nothing is created or billed. Lithos reads today in Coordinated Universal Time (UTC). `null` when the answer has no latest date.
              * @enum {string|null}
              */
-            pdf_status: "queued" | "ready" | "failed" | null;
-            /**
-             * Format: date
-             * @description Last day the PDF can be used, printed on it as "Valid through". 90 days after the PDF is issued. `null` until the PDF is ready.
-             * @example 2026-10-14
-             */
-            valid_through: string | null;
-            /**
-             * Format: date-time
-             * @description When the requisition was created.
-             * @example 2026-07-16T09:00:00Z
-             */
-            created_at: string;
-            /**
-             * Format: date-time
-             * @description When the requisition last changed.
-             * @example 2026-07-16T09:00:00Z
-             */
-            updated_at: string;
-            /**
-             * Format: date-time
-             * @description When the clinician signed the requisition.
-             * @example 2026-07-16T11:30:00Z
-             */
-            approved_at: string | null;
-            /**
-             * Format: date-time
-             * @description When the care team canceled the requisition.
-             * @example 2026-07-17T09:15:00Z
-             */
-            canceled_at: string | null;
-            /**
-             * Format: date-time
-             * @description When the requisition expired.
-             * @example 2026-10-14T14:05:00Z
-             */
-            expired_at: string | null;
-            /** @description The clinician who signed the requisition. */
-            clinician: components["schemas"]["Clinician"] | null;
-            /** @description A fresh link to the PDF. Set while the requisition is `approved` and `pdf_status` is `ready`; `null` otherwise. */
-            download: components["schemas"]["LabRequisitionDownload"] | null;
+            max_date: "today" | null;
+            /** @description Fewest items for a list. `null` when unset. */
+            min_items: number | null;
+            /** @description Allowed values for a string, each item of a list, or a boolean. For a boolean, `[true]` means only `true` is accepted, as for a consent. `null` when unrestricted. */
+            values: (string | boolean)[] | null;
+            /** @description The answers that make the patient not eligible for every catalog treatment in the protocol. `null` means no answer to the field makes the patient not eligible. Without `rule_format`, a boolean field has `true` or `false`, such as `false` for can self-administer. A choice (`string`) field with one failing value has a string, such as `"within_12_months"` for `suicide_attempt_timing`. With several failing values, it has an array, such as `["blood_test_only", "none"]`. Any one value makes the patient not eligible. A list (`string_list`) field always has an array, such as `sleep_disorders` with `["obstructive_sleep_apnea", "narcolepsy", ...]`. A list containing any one value makes the patient not eligible. With `rule_format=2026-12`, the value is a [rule](#tag/intake-rules-reference): the patient is not eligible when its `when` is true. An intake with such an answer is accepted, and the encounter is created and billed. The clinician rules the patient out. Stop the patient in your own form before sending this answer. If the rule is unknown, send the encounter, and the clinician decides. The rule reads this field, and sometimes another answer with it, such as an approval. The clinician decides cases that affect only some catalog treatments. Example, a number: `{ "text": "`blood_pressure_systolic` is 160 or more", "when": { "op": ">=", "field": "blood_pressure_systolic", "value": 160 } }`. Example, a list: `{ "text": "`emergency_symptoms_now` includes any of: `chest_pain_or_pressure`, `new_weakness_or_numbness`, `facial_droop_or_speech_trouble`, `severe_shortness_of_breath`, `throat_or_facial_swelling`", "when": { "op": "any", "args": [{ "op": "includes", "field": "emergency_symptoms_now", "value": "chest_pain_or_pressure" }, { "op": "includes", "field": "emergency_symptoms_now", "value": "new_weakness_or_numbness" }, { "op": "includes", "field": "emergency_symptoms_now", "value": "facial_droop_or_speech_trouble" }, { "op": "includes", "field": "emergency_symptoms_now", "value": "severe_shortness_of_breath" }, { "op": "includes", "field": "emergency_symptoms_now", "value": "throat_or_facial_swelling" }] } }`. Example, two answers together: `{ "text": "`cancer_treatment_last_3_years` is true and `oncologist_approval` is not true", "when": { "op": "all", "args": [{ "op": "=", "field": "cancer_treatment_last_3_years", "value": true }, { "op": "not", "args": [{ "op": "=", "field": "oncologist_approval", "value": true }] }] } }`. */
+            eligibility_fails_when: null | components["schemas"]["ProtocolIntakeRule"] | (boolean | string) | string[];
         };
-        LabRequisitionListResponse: {
-            data: components["schemas"]["LabRequisition"][];
-            pagination: components["schemas"]["Pagination"];
+        /** @description A rule on the intake's answers with `rule_format=2026-12`. `text` and `when` are always present. A protocol rule uses a new `op` only from a new protocol version, listed in that version's `changes`, or from a change to the rule format that the [changelog](#tag/changelog) announces. An existing `op` never changes meaning. The field's `description` gives the other rules: answers to leave out, invalid answers and answers that rule out only some catalog treatments. When published as rules, they come as a new field beside `required_when` or as a new `op`. See the [intake rules reference](#tag/intake-rules-reference) for how to evaluate rules. */
+        ProtocolIntakeRule: {
+            /** @description The rule in words, for your staff and developers. It names answer keys, so it is not for patients: when you stop a patient, write your own words. */
+            text: string;
+            when: components["schemas"]["ProtocolIntakeExpression"];
         };
-        /** @description Everything you need to drive a "Join visit" button. Re-read it before you open `url` — the window is checked again when the patient arrives. */
-        AppointmentPatientJoin: {
+        /** @description The [lab results](#tag/lab-results) this encounter type needs for your organization. When `required` is `true` and a required test has no recent enough result, [`GET /v1/encounter_precheck`](#tag/encounters/GET/v1/encounter_precheck) gives `labs.required` and `POST /v1/encounters` refuses with the same code. They are the requirements for a new care plan; an existing care plan may keep earlier ones. They and `rules` are not part of the protocol version, and a change to them takes effect at once. */
+        ProtocolLabRequirements: {
             /**
-             * @description What the patient can do right now. `provisioning` — the room is being set up, so no window is quoted yet. `room_unavailable` — the room could not be set up: no window is quoted, and 10 minutes after booking it is still missing. Lithos is alerted and keeps trying, and the status moves on by itself once the room exists, so keep re-reading. Tell the patient there is a problem with the visit room rather than asking them to wait, and reschedule if it has not cleared by `starts_at`. `too_early` — the window has not opened. `joinable` — the patient may open `url` and wait for the clinician; this stays true past `closes_at` for a patient who arrived in time, and while the visit is `in_progress`. A patient arrived in time when they were waiting to be let in at `starts_at`, started waiting before `closes_at`, or were let in before it. One who stopped waiting before `starts_at` and did not come back did not. `closed` — the patient can no longer join: `closes_at` passed before they arrived, the booking ended, or the appointment has a result or was canceled.
-             * @example too_early
-             * @enum {string}
-             */
-            status: "provisioning" | "room_unavailable" | "too_early" | "joinable" | "closed";
-            /**
-             * Format: date-time
-             * @description When the patient may open `url`. This is `starts_at` minus your organization's join lead, which is 10 minutes unless Lithos has set a different one for you. `null` while `status` is `provisioning` or `room_unavailable`.
-             * @example 2026-09-10T14:50:00Z
-             */
-            opens_at: string | null;
-            /**
-             * Format: date-time
-             * @description The last moment the patient can start joining: your organization's grace period past `starts_at` (10 minutes unless Lithos has set a different one for you), however long the booking runs. A patient who has not arrived by then gets `closed` and is recorded as a no-show (see `status` for what arriving in time means). Once the patient has arrived in time, it is the end of the booking. For a visit that has started (`in_progress`), it is the latest the call can run before the room closes for good. Lithos may complete the visit earlier, from `ends_at` on, once nobody is still in the room, and the clinician can mark it done at any time. Once the visit has a result or was canceled, it is the same answer: the grace period for a patient who never arrived, the end of the booking for one who did. `null` while `status` is `provisioning` or `room_unavailable`.
-             * @example 2026-09-10T15:10:00Z
-             */
-            closes_at: string | null;
-            /**
-             * @description The page the patient opens to join. Set from the booking response on, even while `status` is `provisioning`, so you can send it to the patient straight away. Opened before the room is ready, the page says the visit is being set up and moves on by itself once it is. `null` once `status` is `closed`. A rescheduled visit keeps the link of the visit it replaced, so the link you already sent keeps working.
-             * @example https://patient.lithoshealth.com/j/jt_Zk3v9QbXo2LmP8sR4tYw6uNa1cHdEfGi
-             */
-            url: string | null;
-        };
-        /** @description The patient this visit is for, as the video room names them. */
-        AppointmentJoinPatient: {
-            /**
-             * @description What the patient is called in the video room, which the join page passes to the Whereby browser SDK as `displayName`. The patient's name, for the clinician who is about to be in a consultation with them. The reader is the patient themselves or the clinician they booked, so it is nobody's information but their own. `null` on a visit with no patient recorded, where the room falls back to "Guest".
-             * @example Imad Mouaddine
-             */
-            display_name: string | null;
-            /** @description The patient's time zone, broadened to one that covers at least a state and reads the same clock (`America/Kentucky/Monticello` is sent as `America/New_York`). The join page shows the visit in it, or in `America/New_York` when it is `null`. */
-            time_zone: components["schemas"]["PatientTimeZone"] | null;
-        };
-        /** @description How a visit the patient did not join was closed. */
-        AppointmentJoinPatientNoShow: {
-            /**
-             * Format: date-time
-             * @description When the visit was closed as a no-show (ISO-8601 UTC).
-             * @example 2026-09-10T15:03:00Z
-             */
-            recorded_at: string;
-            /**
-             * @description `true` when the clinician recorded the no-show, because they knew the patient was not coming. `false` when Lithos recorded it once the patient had run out of time to join.
+             * @description Whether the encounter needs `required_tests` before it can be created.
              * @example true
              */
-            closed_by_clinician: boolean;
+            required: boolean;
             /**
-             * @description Whether the clinician was in the room before the visit closed.
-             * @example true
+             * @description Each test needs a result collected within `recency_months`. Empty when `required` is `false`.
+             * @example [
+             *       {
+             *         "test": "total_cholesterol",
+             *         "name": "Total cholesterol"
+             *       },
+             *       {
+             *         "test": "ldl_c",
+             *         "name": "LDL-C"
+             *       },
+             *       {
+             *         "test": "hdl_c",
+             *         "name": "HDL-C"
+             *       },
+             *       {
+             *         "test": "triglycerides",
+             *         "name": "Triglycerides"
+             *       }
+             *     ]
              */
-            clinician_joined: boolean;
-        };
-        AppointmentPatientJoinWithRoom: components["schemas"]["AppointmentPatientJoin"] & {
+            required_tests: components["schemas"]["ProtocolLabTest"][];
             /**
-             * @description The video room the patient joins, to hand to the Whereby browser SDK. Quoted only while `status` is `joinable`; `null` on every other status, because the room admits whoever opens it and the window is what says the patient may be in the call. Also `null` on a visit provisioned before rooms were stored, where the page waits without a video. It is not a host credential: the clinician still has to admit whoever knocks.
-             * @example https://lithoshealth.whereby.com/visit-abc
+             * @description Tests the clinician reads when you send them. They never hold up an encounter.
+             * @example [
+             *       {
+             *         "test": "apo_b",
+             *         "name": "Apolipoprotein B"
+             *       },
+             *       {
+             *         "test": "lipoprotein_a",
+             *         "name": "Lipoprotein(a)"
+             *       },
+             *       {
+             *         "test": "hba1c",
+             *         "name": "HbA1c"
+             *       }
+             *     ]
              */
-            room_url: string | null;
+            optional_tests: components["schemas"]["ProtocolLabTest"][];
             /**
-             * @description The identifier this patient carries into the room, to pass to the Whereby browser SDK as `externalId`. Whereby returns it on every room event, which is what attributes an arrival to this person rather than to a role name. The SDK takes it as an option and does not read the room URL, so it travels as its own field. It opens nothing on its own. Quoted whenever `room_url` is, and `null` whenever that is — including a visit with no participant recorded, whose room events fall back to Whereby's role names.
-             * @example 265d778f-e42c-454b-b073-9af00606dd70
+             * @description How recent a result must be, in months before the day the encounter is created. Set when `required` is `true`.
+             * @example 12
              */
-            room_external_id: string | null;
+            recency_months: number | null;
             /**
-             * @description Whether the clinician is in the room now, so the page can tell a waiting patient the clinician is there and will let them in. Read from who Whereby reports in the room. `false` when the clinician is not in it, or when Lithos cannot tell. Quoted only while `status` is `joinable`; `null` on every other status.
+             * @description When `true` and the care plan has a prescription, a result counts only when collected on or after the first prescription, as well as within `recency_months`.
              * @example false
              */
-            clinician_present: boolean | null;
-            /**
-             * Format: date-time
-             * @description When the patient knocked on the room, while they are still waiting to be let in (ISO-8601 UTC), so the page's wait timer survives a reload. `null` once the clinician lets them in or they cancel the knock, and before they knock. Quoted only while `status` is `joinable`; `null` on every other status.
-             * @example null
-             */
-            waiting_since: string | null;
+            collected_after_treatment_start: boolean;
+            /** @description Only with `rule_format=2026-12`; without it, `lab_requirements` has no `rules`. The rules on the patient's lab results that make the patient ineligible for catalog treatments your organization offers. Empty array when none. */
+            rules?: components["schemas"]["ProtocolLabRule"][];
         };
-        /** @description One live video visit on an encounter. Every booking is its own appointment: rebooking after a no-show, and rescheduling, both add a row rather than changing this one, so the encounter's history reads as what actually happened. */
-        Appointment: {
+        /** @description A rule with at least one lab check (`test`), which may read answers too. Check it when the patient has a result: with no result for a test it checks, the rule doesn't apply yet. See the [intake rules reference](#tag/intake-rules-reference) for how to evaluate rules. */
+        ProtocolLabRule: {
             /**
-             * @description Lithos appointment identifier. Sandbox IDs include `_test_`.
-             * @example appt_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             * @description The [catalog treatments](#tag/catalogtreatments) the patient is ineligible for when `when` is `true`, by `id`: the ones your organization offers in the protocol. The patient may still be sent for the others.
+             * @example [
+             *       "estradiol-tablet"
+             *     ]
              */
-            id: string;
+            ineligible_treatments: string[];
+            /** @description The rule in words, for your staff and developers, including any exception `when` can't express. When you stop a patient, write your own words. */
+            text: string;
+            when: components["schemas"]["ProtocolIntakeExpression"];
+        };
+        /** @description A lab test, as `requirements.labs.required_tests[]` on [`GET /v1/encounter_precheck`](#tag/encounters/GET/v1/encounter_precheck) names it. */
+        ProtocolLabTest: {
+            test: components["schemas"]["LabTestCode"];
             /**
-             * @description The encounter this visit belongs to.
-             * @example enc_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             * @description The test's display name.
+             * @example LDL-C
              */
-            encounter_id: string;
+            name: string;
+        };
+        ProtocolListResponse: {
+            /** @description All protocols available to your organization that have a current version. Not paginated. */
+            data: components["schemas"]["Protocol"][];
+        };
+        /** @description Rules Lithos reads from the [patient](#tag/patients) record for this protocol, on every initial and follow-up encounter. Every protocol also rules out a patient enrolled in Medicare, Medicaid or Tricare (`enrolled_in_government_insurance` is `true`). A patient who fails one of these is refused: [`GET /v1/encounter_precheck`](#tag/encounters/GET/v1/encounter_precheck) gives the reason, and `POST /v1/encounters` refuses with the same code. The clinician checks them again at review, so a patient who turns 65 after the encounter is created is ruled out then. Check them when you create the patient, before any intake. They are not part of the protocol version, and a change to them takes effect at once. */
+        ProtocolPatientRequirements: {
+            /** @description The patient's age, from `date_of_birth`, must be from `min` to `max`, inclusive, on the day the encounter is created and on the day the clinician reviews it. */
+            age: {
+                /** @example 18 */
+                min: number;
+                /** @example 64 */
+                max: number;
+            };
             /**
-             * @description Where the visit got to. `scheduled` and `in_progress` are the two live values — an encounter has at most one booking in either — and `in_progress` means the room reported both sides in it at the same moment, which is when `appointment.started` fires. The rest are terminal: `completed` is the visit that happened, `patient_no_show` and `clinician_no_show` are the ones that did not, and `canceled` covers both a cancellation and a booking replaced by a reschedule. A visit that is `in_progress` cannot be canceled or rescheduled.
-             * @example scheduled
-             * @enum {string}
-             */
-            status: "scheduled" | "in_progress" | "completed" | "patient_no_show" | "clinician_no_show" | "canceled";
-            /**
-             * Format: date-time
-             * @description When the visit is booked to start (ISO-8601 UTC).
-             * @example 2026-09-10T15:00:00Z
-             */
-            starts_at: string;
-            /**
-             * Format: date-time
-             * @description When the visit is booked to end (ISO-8601 UTC). Always after `starts_at`. This is the booked end, not when the call actually finished.
-             * @example 2026-09-10T15:15:00Z
-             */
-            ends_at: string;
-            /**
-             * @description Who asked for the cancellation. Set when `status` is `canceled`; `null` otherwise.
+             * @description The only `sex` the protocol treats. A patient of the other sex is ruled out. `null` when no patient is ruled out for their sex. The clinician may still review the patient's sex. For example, hair loss is `null`: some of its medicines are for one sex only, and the clinician reviews the patient's sex for those.
              * @example null
              * @enum {string|null}
              */
-            canceled_by: "partner" | "clinician" | "system" | null;
+            sex: "female" | "male" | null;
+        };
+        ProtocolPendingVersion: {
             /**
-             * @description Why the visit was canceled — free text you sent, except on a booking a reschedule replaced, which reads `rescheduled`, and on a visit canceled because you canceled its encounter, which reads `encounter_canceled`. Test for a replacement with `rescheduled_to_id`, not with this field.
-             * @example null
+             * @description The pending protocol version number.
+             * @example 3
              */
-            reason: string | null;
-            /**
-             * @description The appointment that replaced this one. Set when a reschedule canceled it; `null` otherwise.
-             * @example null
-             */
-            rescheduled_to_id: string | null;
+            protocol_version: number;
             /**
              * Format: date-time
-             * @example 2026-09-08T11:04:22Z
+             * @description When the next intake version takes effect.
+             */
+            effective_from: string;
+            /** @description What the next intake version changes on this intake. Changes with `refuses_after_effective_date: true` come first, then new or replacement optional questions, then changes that ask for less or accept more answers, then changes to the answers that rule the patient out and to rules that use several answers, then wording-only changes. Entries keep their original order within each group. */
+            changes: components["schemas"]["ProtocolIntakeChange"][];
+        };
+        /** @description Which `requested_treatments[].requested_dose_change` this encounter type takes in this protocol. Send one only on an item whose `action` is listed in `actions`, with a value listed for that action. Any other use is refused. `requested_treatments[].requested_dose_change` on [`POST /v1/encounters`](#tag/encounters/POST/v1/encounters) lists the errors. `actions` is empty when the encounter type takes none. It is not part of the protocol version: a change to it takes effect at once. */
+        ProtocolRequestedDoseChange: {
+            /**
+             * @description One entry per item action that may carry a requested dose direction. A `switch` item never does.
+             * @example [
+             *       {
+             *         "action": "add",
+             *         "values": [
+             *           "titrate_up",
+             *           "titrate_down",
+             *           "stay_the_same"
+             *         ]
+             *       },
+             *       {
+             *         "action": "refill",
+             *         "values": [
+             *           "titrate_up",
+             *           "titrate_down",
+             *           "stay_the_same"
+             *         ]
+             *       }
+             *     ]
+             */
+            actions: components["schemas"]["ProtocolRequestedDoseChangeAction"][];
+        };
+        /** @description An item action that may carry a requested dose direction, and the directions it may ask for. */
+        ProtocolRequestedDoseChangeAction: {
+            /**
+             * @description The `requested_treatments[].action` this entry is for. Accept values you don't know.
+             * @example refill
+             * @enum {string}
+             */
+            action: "add" | "refill";
+            /**
+             * @description The directions an item with this `action` may ask for. Never empty.
+             * @example [
+             *       "titrate_up",
+             *       "titrate_down",
+             *       "stay_the_same"
+             *     ]
+             */
+            values: ("titrate_up" | "titrate_down" | "stay_the_same")[];
+        };
+        ProtocolVersionSummary: {
+            /**
+             * Format: date-time
+             * @description When the next intake versions take effect.
+             */
+            effective_from: string;
+        };
+        /** @description A request line on an encounter. Discriminated by `action`: `add` names a catalog treatment via `catalog_treatment_id` (or omits it to defer the choice to the clinician); `refill` names the existing line via `treatment_id`; `switch` names the line via `treatment_id` and the target catalog treatment via `catalog_treatment_id`. */
+        RequestedTreatment: components["schemas"]["RequestedTreatmentAdd"] | components["schemas"]["RequestedTreatmentLineAction"] | components["schemas"]["RequestedTreatmentSwitch"];
+        /**
+         * add
+         * @description Start a new treatment. Name the catalog treatment via `catalog_treatment_id` (slug) — it must not already have an active line in this plan. Omit `catalog_treatment_id` to let the reviewing clinician choose a treatment within the care plan's protocol (a "discretionary add"); the chosen catalog treatment is returned on the completed line's `treatments[]`.
+         */
+        RequestedTreatmentAdd: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "add";
+            /**
+             * @description The requested dose direction: `titrate_up` asks for a higher dose, `titrate_down` for a lower dose and `stay_the_same` for the same dose. The clinician picks the dose.
+             *
+             *     Weight Management (`weight_management`) and Low Dose (`weight_management_low_dose`) accept this field on `add` and `refill` items. Vitamin B12 (`vitamin_b12`), Erectile Dysfunction (`erectile_dysfunction`), NAD+ (`nad_plus`), Testosterone Replacement (`testosterone_replacement`), Menopausal Hormone Therapy (`menopausal_hormone_therapy`) and Hypertension (`hypertension`) accept it on refill items only. NAD+ accepts only `titrate_down` and `stay_the_same`. Microdose (`glp1_microdose`) and switch items do not accept it. `GET /v1/protocols/{protocol}/intake` gives each item action a protocol accepts this field on, with its values, in `requested_dose_change`.
+             *
+             *     On an add item, send the direction the patient wants relative to the GLP-1 dose they take: `titrate_up` to increase, `titrate_down` to decrease, `stay_the_same` to stay. Send it for a patient who takes a GLP-1 now. The item's `requested_dose_change` is the only dose request Lithos reads. A direction sent in intake answers does not change it. The encounter is accepted whatever `already_on_glp1` says. When it is not `true`, the clinician checks the GLP-1 history before picking the dose.
+             *
+             *     Low Dose sends these requests to clinician review: a decrease of the GLP-1; an increase at the weekly cap (semaglutide 0.6 mg or tirzepatide 3 mg), read from the intake's GLP-1 and dose; and, on a refill, an increase with fewer than 4 weeks on the current dose (the intake's `weeks_at_dose`). On a first encounter, the cap is checked only when `already_on_glp1` is `true` and the item requests the intake's most recent medication or names no `catalog_treatment_id`. Approval does not promise the requested change.
+             *
+             *     Other uses return `422 requested_treatment.dose_change_not_allowed` at `/requested_treatments/<i>/requested_dose_change`, where `<i>` is the zero-based item index. `POST /v1/intakes/validate` applies the same rule as `POST /v1/encounters`.
+             * @enum {string}
+             */
+            requested_dose_change?: "titrate_up" | "titrate_down" | "stay_the_same";
+            /** @description The catalog treatment to start. Omit to defer the choice to the clinician. */
+            catalog_treatment_id?: string;
+            /**
+             * @description The fill length you request for the patient. Only use it when the catalog treatment's `fill_types[]` offers more than one fill length for the care plan's protocol; otherwise leave it out. Send an `id` from the catalog treatment's `fill_types[]` in `GET /v1/catalog_treatments`. Choose one whose `protocols` include the care plan's protocol. The clinician's review starts from your request. The clinician can choose another fill length for this prescription only. When the clinician approves the request, your requested fill length becomes the patient's preference for later refills of this treatment. Omit it to keep the patient's saved fill length, or the protocol's default when there is none (12 weeks for eyelash growth). An unknown fill type or one the protocol does not allow returns `422 requested_treatment.fill_type_not_allowed` at `/requested_treatments/<i>/fill_type_id`. Choose a fill length for the catalog treatment you name in `catalog_treatment_id`. If you send `fill_type_id` without `catalog_treatment_id`, you receive `422 validation.failed`.
+             * @example 8-week
+             */
+            fill_type_id?: string;
+        };
+        /** @description One requested line plus its verdict. `treatments` is populated on a granted line (approved or modified; a treatment's presence signals eligibility); `ineligibility_reason_code` is present only on a rejected line. */
+        RequestedTreatmentLine: {
+            /** @description The requested treatment id. */
+            id: string;
+            /** @description The existing treatment this acts on (refill/switch); `null` for an add. */
+            treatment_id: string | null;
+            /**
+             * @description `add` / `refill` / `switch`.
+             * @enum {string}
+             */
+            action: "add" | "refill" | "switch";
+            /** @description The catalog treatment the line names: the one being added (`add`) or switched to (`switch`, same as the request), or the treatment's current catalog for `refill`. `null` on a discretionary add (the medication was deferred to the clinician). The actually prescribed catalog (a substitute, or the clinician's choice for a discretionary add) is on `treatments[]`. */
+            catalog_treatment_id: string | null;
+            /**
+             * @description The dose direction sent on an add or refill item. This is a request; the clinician picks the dose. Returns `null` when omitted and on switch items. Send `stay_the_same` to ask for the same dose.
+             *
+             *     After the encounter is completed, read the resulting prescription to see the dose the clinician chose.
+             * @enum {string|null}
+             */
+            requested_dose_change: "titrate_up" | "titrate_down" | "stay_the_same" | null;
+            /**
+             * @description The line verdict. `pending` until sign-off, then `approved` (prescribed as requested), `modified` (approved, but the clinician prescribed a different medication than the line named — compare `catalog_treatment_id` to `treatments[]`), or `rejected`.
+             * @enum {string}
+             */
+            status: "pending" | "approved" | "modified" | "rejected";
+            /**
+             * @description Coded reason a line was rejected. Maps onto a FHIR `medicationrequest-status-reason` code where one exists.
+             * @enum {string}
+             */
+            ineligibility_reason_code?: "clinical_contraindication" | "criteria_not_met" | "alternative_preferred" | "duplicate_therapy" | "not_available" | "other";
+            /** @description Treatment(s) the approval produced/continued. Empty on a pending or rejected line. */
+            treatments: components["schemas"]["RequestedTreatmentResult"][];
+        };
+        /**
+         * refill
+         * @description Act on an existing treatment, named by its `treatment_id` (read off the care-plan response). `refill` writes the next Rx on the line. The line must be active.
+         */
+        RequestedTreatmentLineAction: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "refill";
+            /** @description The active treatment to act on. */
+            treatment_id: string;
+            /**
+             * @description The fill length you request for the patient. Only use it when the catalog treatment's `fill_types[]` offers more than one fill length for the care plan's protocol; otherwise leave it out. Send an `id` from the catalog treatment's `fill_types[]` in `GET /v1/catalog_treatments`. Choose one whose `protocols` include the care plan's protocol. The clinician's review starts from your request. The clinician can choose another fill length for this prescription only. When the clinician approves the request, your requested fill length becomes the patient's preference for later refills of this treatment. Omit it to keep the patient's saved fill length, or the protocol's default when there is none (12 weeks for eyelash growth). An unknown fill type or one the protocol does not allow returns `422 requested_treatment.fill_type_not_allowed` at `/requested_treatments/<i>/fill_type_id`. Choose a fill length for the catalog treatment the patient's treatment is on.
+             * @example 8-week
+             */
+            fill_type_id?: string;
+            /**
+             * @description The requested dose direction: `titrate_up` asks for a higher dose, `titrate_down` for a lower dose and `stay_the_same` for the same dose. The clinician picks the dose.
+             *
+             *     Weight Management (`weight_management`) and Low Dose (`weight_management_low_dose`) accept this field on `add` and `refill` items. Vitamin B12 (`vitamin_b12`), Erectile Dysfunction (`erectile_dysfunction`), NAD+ (`nad_plus`), Testosterone Replacement (`testosterone_replacement`), Menopausal Hormone Therapy (`menopausal_hormone_therapy`) and Hypertension (`hypertension`) accept it on refill items only. NAD+ accepts only `titrate_down` and `stay_the_same`. Microdose (`glp1_microdose`) and switch items do not accept it. `GET /v1/protocols/{protocol}/intake` gives each item action a protocol accepts this field on, with its values, in `requested_dose_change`.
+             *
+             *     On an add item, send the direction the patient wants relative to the GLP-1 dose they take: `titrate_up` to increase, `titrate_down` to decrease, `stay_the_same` to stay. Send it for a patient who takes a GLP-1 now. The item's `requested_dose_change` is the only dose request Lithos reads. A direction sent in intake answers does not change it. The encounter is accepted whatever `already_on_glp1` says. When it is not `true`, the clinician checks the GLP-1 history before picking the dose.
+             *
+             *     Low Dose sends these requests to clinician review: a decrease of the GLP-1; an increase at the weekly cap (semaglutide 0.6 mg or tirzepatide 3 mg), read from the intake's GLP-1 and dose; and, on a refill, an increase with fewer than 4 weeks on the current dose (the intake's `weeks_at_dose`). On a first encounter, the cap is checked only when `already_on_glp1` is `true` and the item requests the intake's most recent medication or names no `catalog_treatment_id`. Approval does not promise the requested change.
+             *
+             *     Other uses return `422 requested_treatment.dose_change_not_allowed` at `/requested_treatments/<i>/requested_dose_change`, where `<i>` is the zero-based item index. `POST /v1/intakes/validate` applies the same rule as `POST /v1/encounters`.
+             * @enum {string}
+             */
+            requested_dose_change?: "titrate_up" | "titrate_down" | "stay_the_same";
+        };
+        /** @description A treatment produced or continued by a granted requested line (approved or modified). */
+        RequestedTreatmentResult: {
+            /** @description Stable treatment id. Continues across a switch. */
+            treatment_id: string;
+            /** @description The catalog treatment this line is currently on. */
+            catalog_treatment_id: string;
+            /** @description The dosage the line is on — paired with `catalog_treatment_id`, so a completed line still reports the dosage it was last on. */
+            dosage_id: string | null;
+            /** @description The line's active Prescription id; `null` once completed. Fetch the full Prescription from the CarePlan read. */
+            current_prescription_id: string | null;
+            /**
+             * @description The line's refill state after this completion. A granted refill puts the line back to `not_eligible`; it becomes due again once the new prescription's order is placed.
+             * @enum {string}
+             */
+            refill_status: "eligible" | "not_eligible" | "pending";
+            /** Format: date-time */
+            refill_due_at: string | null;
+            /** @description Clinician note on this produced line (e.g. why it was added). Null when none. */
+            clinician_notes: string | null;
+        };
+        /**
+         * switch
+         * @description Switch an existing treatment (`treatment_id`) to a different catalog treatment (`catalog_treatment_id`, the target). The line keeps its identity; the target must not already have an active line.
+         */
+        RequestedTreatmentSwitch: {
+            /**
+             * @description discriminator enum property added by openapi-typescript
+             * @enum {string}
+             */
+            action: "switch";
+            /** @description The active treatment to switch. */
+            treatment_id: string;
+            /** @description The target catalog treatment to switch to. */
+            catalog_treatment_id: string;
+            /**
+             * @description The fill length you request for the patient. Only use it when the catalog treatment's `fill_types[]` offers more than one fill length for the care plan's protocol; otherwise leave it out. Send an `id` from the catalog treatment's `fill_types[]` in `GET /v1/catalog_treatments`. Choose one whose `protocols` include the care plan's protocol. The clinician's review starts from your request. The clinician can choose another fill length for this prescription only. When the clinician approves the request, your requested fill length becomes the patient's preference for later refills of this treatment. Omit it to keep the patient's saved fill length, or the protocol's default when there is none (12 weeks for eyelash growth). An unknown fill type or one the protocol does not allow returns `422 requested_treatment.fill_type_not_allowed` at `/requested_treatments/<i>/fill_type_id`. Choose a fill length for the catalog treatment you are switching to.
+             * @example 8-week
+             */
+            fill_type_id?: string;
+        };
+        /** @description Scripts the clinician sign-off. Omit `treatments` and `plan` (empty body) to approve every requested line and activate the plan. An `add` line that named no catalog treatment left the medication to the clinician, so name it in `dosage_ids` rather than omitting the body. */
+        SandboxComplete: {
+            /** @description Per-requested-treatment verdicts. A line you omit inherits the plan default — approved under an eligible plan, rejected under an ineligible one. */
+            treatments?: {
+                /** @description The `id` of one of this encounter's `requested_treatments[]`. Any other ID returns `422 validation.failed` at this field. */
+                requested_treatment_id: string;
+                /**
+                 * @description `approved` prescribes the requested medication — or, when the `add` named no catalog treatment, the one you give in `dosage_ids`; `modified` substitutes a different one; `rejected` declines the line.
+                 * @enum {string}
+                 */
+                status: "approved" | "modified" | "rejected";
+                /**
+                 * @description Required when `status` is `rejected`.
+                 * @enum {string}
+                 */
+                ineligibility_reason_code?: "clinical_contraindication" | "criteria_not_met" | "alternative_preferred" | "duplicate_therapy" | "not_available" | "other";
+                /** @description The exact dosages to prescribe for this line (each a rung of a catalog treatment, discoverable from `GET /v1/catalog_treatments`). Omit on an `approved` `add` or `switch` line to prescribe the medication it named at its starting rung, or on an `approved` `refill` to continue the patient's current rung. Required on `modified` — omitting it fails as `validation.failed` at this field. Also required on an `approved` line whose `add` named no catalog treatment, where omitting it fails as `sandbox.completion_invalid` rather than at this field. List several to bundle — e.g. approve the requested medication and add a supportive one. Every dosage must be available to your organization and in the plan's protocol. */
+                dosage_ids?: string[];
+            }[];
+            /** @description The clinician's next step, on a protocol that asks for no treatment (`sync_visit`, `clinical_consult`). Omitted there, it is `self_care`, or the protocol it was continued into. Refused on every other protocol. `order_labs` needs `lab_orders`, a general lab panel (`general-…`), and only `order_labs` takes them there. Comes back as the encounter's `next_step`. */
+            next_step?: {
+                /** @enum {string} */
+                code: "self_care" | "start_protocol" | "order_labs" | "video_visit" | "in_person" | "out_of_scope";
+                /** @description Required with `start_protocol`. */
+                protocol?: string | null;
+                /**
+                 * @description Required with `in_person`.
+                 * @enum {string|null}
+                 */
+                urgency?: "routine" | "within_48_hours" | "urgent_care_today" | "er_now" | null;
+                specialty?: string | null;
+                follow_up_in_days?: number | null;
+            };
+            /** @description The plan-level verdict. Omitted ⇒ eligible. */
+            plan?: {
+                /** @enum {string} */
+                eligibility_status: "eligible" | "ineligible";
+                /**
+                 * @description Required when `eligibility_status` is `ineligible`.
+                 * @enum {string}
+                 */
+                ineligibility_reason_code?: "clinical_contraindication" | "criteria_not_met" | "alternative_preferred" | "duplicate_therapy" | "not_available" | "other";
+            };
+            /** @description Lab requisitions to sign with this completion, one per `preset`. Each is created `approved` with its PDF queued, the same as a real sign-off, and fires `lab_requisition.issued` when the PDF is ready. Preset names and rules: see **Order lab requisitions** in the Sandbox overview. */
+            lab_orders?: {
+                /**
+                 * @description The preset to order, as a slug.
+                 * @example lipid-baseline-pcsk9
+                 */
+                preset: string;
+            }[];
+            /** @description Active treatments on the care plan that this encounter does not name, which the clinician stops at sign-off. Each ends the way a rejected refill does: on `GET /v1/care_plans/{id}` its `status` reads `completed` and its `current_prescription` `null`, and a later `refill` of it returns `422 encounter.treatment_not_refillable`. A treatment that is not active on the plan, or that a `refill` or `switch` line on this encounter names, returns `422 sandbox.completion_invalid`; reject that line instead. */
+            stopped_treatments?: {
+                /** @description The `treatment_id` of an active treatment, from `GET /v1/care_plans/{id}`. */
+                treatment_id: string;
+                /**
+                 * @description Why the clinician stops it.
+                 * @example One PCSK9 inhibitor at a time.
+                 */
+                reason: string;
+            }[];
+        };
+        SandboxConnection: {
+            /**
+             * Format: date-time
+             * @description Set by the first call your app made with this organization's client credentials.
+             * @example 2026-10-16T14:02:00Z
+             */
+            first_api_call_at: string | null;
+            /**
+             * Format: date-time
+             * @description The latest such call, to the minute.
+             * @example 2026-10-16T15:41:00Z
+             */
+            last_api_call_at: string | null;
+        };
+        SandboxCredentials: {
+            data: {
+                organization: {
+                    /** @example org_01JC3M8Q7XVKZ5N2H4W6Y8T0BC */
+                    id: string;
+                    /** @example Eucardia Health (sandbox 7QK2ZD) */
+                    name: string;
+                };
+                /** @example client_01JC3M8Q7XVKZ5N2H4W6Y8T0BC */
+                client_id: string;
+                /**
+                 * @description Shown once, here. Lithos does not store it and cannot show it again.
+                 * @example sk_sandbox_…
+                 */
+                client_secret: string;
+                /**
+                 * Format: uri
+                 * @example https://api.sandbox.lithoshealth.com/v1/oauth2/token
+                 */
+                token_url: string;
+                /**
+                 * Format: uri
+                 * @example https://api.sandbox.lithoshealth.com/v1
+                 */
+                api_base_url: string;
+                /** @description A 1Password link to the same credentials. Only the signup email can open it, until `expires_at`, and save them to its own 1Password from there. Set when Lithos saved the credentials to 1Password and shared them with that email. */
+                one_password_share: {
+                    /**
+                     * Format: uri
+                     * @example https://share.1password.com/s#example
+                     */
+                    url: string;
+                    /**
+                     * Format: date-time
+                     * @example 2026-11-05T14:02:00Z
+                     */
+                    expires_at: string;
+                } | null;
+            };
+        };
+        /** @description Pauses the review for more information. */
+        SandboxEscalate: {
+            /**
+             * @description Why the review is paused.
+             * @example patient_information_required
+             * @enum {string}
+             */
+            escalation_reason: "patient_information_required";
+            /** @description The question relayed to the patient as the first message of an info-request inquiry. Required when `escalation_reason` is `patient_information_required`. */
+            message_for_patient?: string;
+        };
+        SandboxFormulary: {
+            /**
+             * @description The programs your formulary holds treatments for, and so the categories `POST /v1/care_plans` accepts.
+             * @example [
+             *       "nad_plus",
+             *       "weight_management"
+             *     ]
+             */
+            programs: string[];
+        };
+        SandboxFormularyRequest: {
+            /**
+             * @description The programs to add, by care plan category. Programs already in the formulary stay.
+             * @example [
+             *       "weight_management",
+             *       "nad_plus"
+             *     ]
+             */
+            programs: string[];
+        };
+        /** @description The tests Lithos files on the lab result before accepting it. Send no body to file sample results for every test the patient's care plans need. */
+        SandboxLabResultReady: {
+            /** @description Tests to file instead of the samples. Each test code appears once. `unit`, `reference_range`, `flag`, `interpretation` and `comment` need a `value`. When you send a `value`, nothing else is filled in for you but the name, the unit and the date. */
+            tests?: {
+                test: components["schemas"]["LabTestCode"];
+                /** @description The test as the report prints it. Defaults to the code's name. */
+                name?: string;
+                /**
+                 * @description Defaults to an in-range sample value.
+                 * @example 96
+                 */
+                value?: string;
+                /**
+                 * @description Defaults to the code's unit.
+                 * @example mg/dL
+                 */
+                unit?: string;
+                /**
+                 * @description The range as the lab prints it.
+                 * @example 0-99
+                 */
+                reference_range?: string;
+                /**
+                 * @description The lab's flag, as printed.
+                 * @example HH
+                 */
+                flag?: string;
+                /**
+                 * @description The lab's summary of the flag. Send `critical` to test how you handle a critical result.
+                 * @example critical
+                 * @enum {string}
+                 */
+                interpretation?: "normal" | "abnormal" | "critical";
+                /** @description The lab's comment on the test. */
+                comment?: string;
+                /**
+                 * Format: date
+                 * @description Defaults to today on your test clock, in the patient's time zone. Not after that day.
+                 */
+                collected_on?: string;
+            }[];
+        };
+        SandboxLabResultReject: {
+            rejection_reason: components["schemas"]["LabResultRejectionReason"];
+        };
+        SandboxSignupRequest: {
+            /**
+             * Format: email
+             * @description Your email. Any domain; it is not verified.
+             * @example you@yourcompany.com
+             */
+            email: string;
+            /**
+             * @description What to call the sandbox organization. A short random suffix keeps each one distinct.
+             * @example Eucardia Health
+             */
+            organization_name: string;
+        };
+        SandboxTestClock: {
+            /** @example clk_test_01HZX9Q2K7M3N4P5Q6R7S8T9V0 */
+            id: string;
+            /**
+             * Format: date-time
+             * @description The clock's current simulated time. Advancing the clock moves this forward.
+             * @example 2026-06-19T10:15:00Z
+             */
+            frozen_time: string;
+            /**
+             * Format: date-time
+             * @example 2026-04-30T10:15:00Z
              */
             created_at: string;
             /**
              * Format: date-time
-             * @example 2026-09-08T11:04:22Z
+             * @example 2026-04-30T15:30:00Z
              */
             updated_at: string;
-            /**
-             * Format: date-time
-             * @description The time Lithos recorded the visit as `completed`. The clinician marked it done, the room emptied after both people had joined and `closes_at` passed, or the visit ran too long. If Lithos corrects a no-show to `completed`, this is the time of the correction. `null` until the visit is completed.
-             * @example null
-             */
-            completed_at: string | null;
-            /**
-             * Format: date-time
-             * @description When the visit was called a patient no-show (status `patient_no_show`). `null` otherwise.
-             * @example null
-             */
-            patient_no_show_at: string | null;
-            /**
-             * Format: date-time
-             * @description When the visit was called a clinician no-show (status `clinician_no_show`). `null` otherwise.
-             * @example null
-             */
-            clinician_no_show_at: string | null;
-            /**
-             * Format: date-time
-             * @description When the visit was canceled (status `canceled`). `null` otherwise.
-             * @example null
-             */
-            canceled_at: string | null;
-            /**
-             * Format: date-time
-             * @description The last moment this visit can still be canceled or rescheduled (ISO-8601 UTC): `starts_at` minus your organization's cancellation notice. Set while `status` is `scheduled` and your organization requires notice. After it, cancel, `reschedule_slots`, the reschedule hold and `reschedule` return `409 appointment.cancellation_window_closed`. A visit booked closer to its start than your notice comes back with a time already passed. It follows your current notice setting, so use your latest read. On a `scheduled` visit, `null` means no notice is required. Use `cancelable` to decide whether to show the buttons.
-             * @example 2026-09-10T11:00:00Z
-             */
-            cancellation_closes_at: string | null;
-            /**
-             * @description Whether you can cancel or reschedule this visit right now. `true` while `status` is `scheduled` and `cancellation_closes_at` has not passed (or your organization requires no notice). When `false`, those calls return `409 appointment.not_scheduled` or `409 appointment.cancellation_window_closed`. It is true as of the moment you read the appointment, and in sandbox it follows your test clock when one is set, so read the appointment again rather than relying on a stored value.
-             * @example true
-             */
-            cancelable: boolean;
-            /**
-             * @description What is happening to the visit right now, derived on every read from who
-             *     is in the video room. `not_started` — nobody has
-             *     arrived and `starts_at` has not passed. `due` — `starts_at` has passed,
-             *     nobody is in the room, and the patient has not arrived. `waiting_for_clinician` — the patient is in the room alone.
-             *     `waiting_for_patient` — the clinician is in the room alone. `under_way` —
-             *     both are in the room. `ended` — both sides joined and the room reported
-             *     the session ending, and the visit has no result yet. `presumed_ended` —
-             *     the patient was in the room (or the clinician started the visit by
-             *     hand), nothing ever reported the call ending, and
-             *     either everybody has left or the booking is far enough past its close
-             *     that no call could still be running (a full booking's length, and at
-             *     least 30 minutes, after the join window shuts). A visit reads this
-             *     only once it was due; a room emptied before `starts_at` is still
-             *     `not_started`. `settled` — `status` is terminal, so nothing is
-             *     happening; read `status` for what happened. A booking the patient never
-             *     joined reads neither ended value, even when the clinician waited in the
-             *     room for them: it is `waiting_for_patient` while the clinician is there
-             *     and `due` once they leave, until a no-show settles it.
-             *
-             *     `ended` and `presumed_ended` are two different pieces of evidence, not
-             *     two words for one. The first is the room telling us the call finished.
-             *     The second is the best reading of a visit the room never said that
-             *     about — either everybody has left, or enough time has passed that no
-             *     call could still be running. Treat it as "over, as far as we can
-             *     tell", not as an alarm: the common case is an ordinary visit whose two
-             *     people hung up before the room reported the session ending.
-             *
-             *     This is read from evidence Lithos has been SENT, not from a live look
-             *     into the room. Room events can arrive late, out of order, or not at
-             *     all, so treat this as the best available account rather than as the
-             *     state of the call this instant.
-             *
-             *     The two `waiting_` values are separate from `under_way` on purpose.
-             *     Somebody alone in a room is a different fact from a visit taking place,
-             *     and it is the one worth showing a patient.
-             * @example not_started
-             * @enum {string}
-             */
-            progress: "settled" | "ended" | "presumed_ended" | "under_way" | "waiting_for_clinician" | "waiting_for_patient" | "due" | "not_started";
-            /** @description The clinician taking the visit — the person the patient will meet on the call, carried across from the hold unchanged by booking. A name and a photo: enough to tell the patient who to expect, and not a description of the Lithos roster. */
-            clinician: components["schemas"]["ClinicianSummary"];
-            patient_join: components["schemas"]["AppointmentPatientJoin"];
-        };
-        /** @description Books the held slot as the encounter's visit. */
-        AppointmentBook: {
-            /**
-             * @description The `reservation_token` returned when you held the slot. The hold must still be active, and must have been taken for this encounter's patient and care plan.
-             * @example eyJyc3YiOiJyc3ZfdGVzdF8wMUhYUlMxQTJCM0M0RDVFNkY3RzhIOUpLTSJ9--0123456789abcdef
-             */
-            reservation_token: string;
-        };
-        /** @description Moves the visit to the slot you hold. */
-        AppointmentReschedule: {
-            /**
-             * @description The `reservation_token` returned when you held the NEW slot. The hold must still be active, and must have been taken for the same patient and care plan as the visit you are moving.
-             * @example eyJyc3YiOiJyc3ZfdGVzdF8wMUhYUlMxQTJCM0M0RDVFNkY3RzhIOUpLTSJ9--0123456789abcdef
-             */
-            reservation_token: string;
-        };
-        /** @description Calls the visit off. */
-        AppointmentCancel: {
-            /**
-             * @description Why the visit is being called off. Stored as written and returned on the appointment's `reason`. `rescheduled` and `encounter_canceled` are reserved — they are what a booking replaced by a reschedule, and a visit canceled with its encounter, carry.
-             * @example Patient asked to cancel
-             */
-            reason: string;
-        };
-        /** @description An encounter's full visit history, newest first. */
-        AppointmentListResponse: {
-            data: components["schemas"]["Appointment"][];
-        };
-        /** @description What the join page sends to resolve the link a patient opened. */
-        AppointmentJoinRequest: {
-            /**
-             * @description The opaque token out of the patient's join link. It is the whole credential — there is no access token on this call — which is why it travels in the body rather than a URL.
-             * @example jt_01HXJN1A2B3C4D5E6F7G8H9JKMNPQRST
-             */
-            join_token: string;
-            /**
-             * @description The hostname the patient's browser asked the join page for, lower-cased and without a port. The join page's server sends it because only that server saw it. The token is refused unless this host serves the organization the token belongs to.
-             * @example patient.lithoshealth.com
-             */
-            host: string;
-        };
-        /** @description The visit, as the patient waiting to join it sees it. */
-        AppointmentJoin: {
-            /**
-             * @description Lithos appointment identifier.
-             * @example appt_test_01HXEN1A2B3C4D5E6F7G8H9JKM
-             */
-            id: string;
-            /**
-             * @description Where the visit got to. The join page shows a different screen for `canceled` than for a visit that is simply over.
-             * @example scheduled
-             * @enum {string}
-             */
-            status: "scheduled" | "in_progress" | "completed" | "patient_no_show" | "clinician_no_show" | "canceled";
-            /**
-             * @description Who asked for the cancellation. Set when `status` is `canceled`; `null` otherwise.
-             * @example null
-             * @enum {string|null}
-             */
-            canceled_by: "partner" | "clinician" | "system" | null;
-            /**
-             * @description Why the visit was canceled. `rescheduled` when a new booking replaced this one.
-             * @example null
-             */
-            reason: string | null;
-            /**
-             * Format: date-time
-             * @description When the visit is booked to start (ISO-8601 UTC).
-             * @example 2026-09-10T15:00:00Z
-             */
-            scheduled_at: string;
-            /**
-             * Format: date-time
-             * @description When the visit was booked to start before it was last rescheduled (ISO-8601 UTC). The patient's link carries over to the new booking, so this is how the page tells them the time moved. `null` on a visit that was never moved.
-             * @example null
-             */
-            previous_scheduled_at: string | null;
-            /**
-             * @description How long the visit was booked for. Taken from the booked window, so changing the organization default afterwards does not redraw a visit already on a patient's screen.
-             * @example 15
-             */
-            duration_minutes: number;
-            /** @description The clinician taking the visit, so the page can tell the patient who they are about to meet. The same name and photo the `Appointment` carries. */
-            clinician: components["schemas"]["ClinicianSummary"];
-            /**
-             * Format: date-time
-             * @description When the visit was last handed to a different clinician (ISO-8601 UTC), so the page can tell the patient who they will now meet. `clinician` is already the new one. `null` on a visit that was never handed over.
-             * @example null
-             */
-            clinician_changed_at: string | null;
-            patient: components["schemas"]["AppointmentJoinPatient"];
-            patient_join: components["schemas"]["AppointmentPatientJoinWithRoom"];
-            /** @description How the visit came to be closed as the patient's no-show, so the join page can say what happened. Set when `status` is `patient_no_show`; `null` otherwise. */
-            patient_no_show: components["schemas"]["AppointmentJoinPatientNoShow"] | null;
-        };
-        /** @description Who the patient booked with, and how the page should look. */
-        OrganizationBranding: {
-            /**
-             * @description The organization this visit belongs to. It names what the payload describes; it is not a second credential, and the host was already reconciled against it before this answer was built.
-             * @example org_test_01HXEN1A2B3C4D5E6F7G8H9JKM
-             */
-            id: string;
-            /**
-             * @description The name the patient knows this partner by. `null` when the partner has not set one.
-             * @example Acme Health
-             */
-            display_name: string | null;
-            /**
-             * @description Support number shown to a patient who cannot get into the visit, in E.164.
-             * @example +14155550143
-             */
-            support_phone: string | null;
-            /**
-             * @description Support address shown alongside the phone number.
-             * @example help@acmehealth.example
-             */
-            support_email: string | null;
-            /**
-             * @description An https URL to the partner logo. `null` falls back to no logo.
-             * @example https://acmehealth.example/logo.svg
-             */
-            logo_url: string | null;
-            /**
-             * @description Six-digit hex, used for the page's primary colour.
-             * @example #1f3a5f
-             */
-            brand_color: string | null;
-            /**
-             * @description Six-digit hex, used for the page's accent.
-             * @example #f2b441
-             */
-            accent_color: string | null;
-        };
-        /** @description Everything the patient join page renders from. */
-        AppointmentJoinResponse: {
-            appointment: components["schemas"]["AppointmentJoin"];
-            organization: components["schemas"]["OrganizationBranding"];
-        };
-        /** @description Request body for holding a slot. */
-        SlotReservationCreate: {
-            /**
-             * @description The `slot_token` of the slot the patient chose. Tokens are short-lived: one past its expiry is rejected with `422 slot_token.expired`, and you fetch the slots again.
-             * @example c2xvdF90b2tlbi1leGFtcGxl--0123456789abcdef--MDEyMzQ1Njc4OWFiY2RlZg
-             */
-            slot_token: string;
-            /**
-             * @description The patient the visit is for. Must be in the state the slot was offered for.
-             * @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ
-             */
-            patient_id: string;
-            /**
-             * @description The care plan the visit is for. Must belong to `patient_id`.
-             * @example cpl_test_01HXEN1A2B3C4D5E6F7G8H9JKM
-             */
-            care_plan_id: string;
         };
         /** @description A hold on a slot while the patient finishes intake and payment. Holding a slot books nothing: the appointment is created when you book against `reservation_token`, and booking keeps the clinician this hold names. */
         SlotReservation: {
@@ -4180,6 +6549,37 @@ export interface components {
              */
             expired_at: string | null;
         };
+        /** @description Request body for holding a slot. */
+        SlotReservationCreate: {
+            /**
+             * @description The `slot_token` of the slot the patient chose. Tokens are short-lived: one past its expiry is rejected with `422 slot_token.expired`, and you fetch the slots again.
+             * @example c2xvdF90b2tlbi1leGFtcGxl--0123456789abcdef--MDEyMzQ1Njc4OWFiY2RlZg
+             */
+            slot_token: string;
+            /**
+             * @description The patient the visit is for. Must be in the state the slot was offered for.
+             * @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ
+             */
+            patient_id: string;
+            /**
+             * @description The care plan the visit is for. Must belong to `patient_id`.
+             * @example cpl_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             */
+            care_plan_id: string;
+        };
+        /** @description A standard OAuth 2.0 error (RFC 6749 section 5.2), passed through from the identity provider. The token endpoint returns this instead of the `ErrorResponse` envelope for a `400` or `401`. */
+        TokenError: {
+            /**
+             * @description OAuth 2.0 error code. `invalid_client` means the `client_id` or `client_secret` is wrong or missing; `unsupported_grant_type` means `grant_type` isn't `client_credentials`.
+             * @example invalid_client
+             */
+            error: string;
+            /**
+             * @description Human-readable explanation. Informational — never branch on it.
+             * @example Application not found.
+             */
+            error_description?: string;
+        };
         /** @description OAuth 2.0 client-credentials token request, `application/x-www-form-urlencoded`. */
         TokenRequest: {
             /**
@@ -4197,7 +6597,7 @@ export interface components {
             /** @description The signed JWT bearer token. */
             access_token: string;
             /**
-             * @description Always `bearer` today. Compare it case-insensitively.
+             * @description Always `bearer`. Compare it case-insensitively.
              * @example bearer
              */
             token_type: string;
@@ -4207,108 +6607,86 @@ export interface components {
              */
             expires_in: number;
         };
-        /** @description A standard OAuth 2.0 error (RFC 6749 section 5.2), passed through from the identity provider. The token endpoint returns this instead of the `ErrorResponse` envelope for a `400` or `401`. */
-        TokenError: {
+        /** @description A one-time-use upload slot. `PUT` the file bytes to `upload_url` with `upload_headers`, then redeem `id` exactly once on the call that creates the resource (a document, an insurance card image, or an intake photo). The two steps run on separate clocks — see `upload_url_expires_at` and `expires_at`. */
+        Upload: {
             /**
-             * @description OAuth 2.0 error code. `invalid_client` means the `client_id` or `client_secret` is wrong or missing; `unsupported_grant_type` means `grant_type` isn't `client_credentials`.
-             * @example invalid_client
+             * @description Lithos upload ID. Single-use.
+             * @example upl_test_01HXNP1A2B3C4D5E6F7G8H9JKM
              */
-            error: string;
-            /**
-             * @description Human-readable explanation. Informational — never branch on it.
-             * @example Application not found.
-             */
-            error_description?: string;
-        };
-        WebhookEndpoint: {
-            /** @example whe_01HZX9Q2K7 */
             id: string;
+            /** @example insurance-card-front.jpg */
+            filename: string;
+            /** @example image/jpeg */
+            content_type: string;
+            /** @example 184320 */
+            byte_size: number;
             /**
-             * Format: uri
-             * @example https://verda.example.com/hooks
+             * @description Echoed back from the request. Base64-encoded MD5.
+             * @example n4bQgYhMfWWaL+qgxVrQFA==
              */
-            url: string;
-            /**
-             * @example active
-             * @enum {string}
-             */
-            status: "active" | "disabled";
+            checksum: string;
             /**
              * Format: date-time
-             * @example 2026-05-01T09:00:00Z
+             * @description Redemption deadline. Redeem `id` before this timestamp, or the redeem call returns `410 upload.expired`. Longer than `upload_url_expires_at`, so a slot whose bytes are already uploaded survives a patient who takes their time.
+             * @example 2026-05-07T18:00:00Z
              */
-            last_success_at: string | null;
+            expires_at: string;
             /**
              * Format: date-time
-             * @example 2026-05-01T12:30:00Z
+             * @description When `upload_url` stops accepting bytes. `PUT` before this timestamp; after it the storage backend rejects the request and you must reserve a new upload.
+             * @example 2026-04-30T19:00:00Z
              */
-            disabled_at: string | null;
+            upload_url_expires_at: string;
             /**
              * Format: date-time
-             * @example 2026-04-30T10:15:00Z
+             * @example 2026-04-30T18:00:00Z
              */
             created_at: string;
             /**
-             * Format: date-time
-             * @example 2026-04-30T15:30:00Z
+             * @description Discriminator; always `upload`.
+             * @constant
              */
-            updated_at: string;
-        };
-        WebhookEndpointListResponse: {
-            data: components["schemas"]["WebhookEndpoint"][];
-        };
-        WebhookEndpointCreateResponse: {
-            /**
-             * @description Lithos webhook endpoint identifier.
-             * @example whe_test_01HXWH1A2B3C4D5E6F7G8H9JKM
-             */
-            id: string;
+            object: "upload";
             /**
              * Format: uri
-             * @example https://verda.example.com/hooks
+             * @description Presigned object-storage URL. Send the file bytes here with `PUT`. Do not send Lithos credentials on this hop. Served from Google Cloud Storage, not from a Lithos hostname — allow it through any egress rules you apply.
+             * @example https://storage.googleapis.com/lithos-uploads/01HXUP1A2B3C4D5E6F7G8H9JKM?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=...
              */
-            url: string;
+            upload_url: string;
             /**
-             * @example active
-             * @enum {string}
+             * @description Headers to send on the `PUT` to `upload_url`. `Content-MD5` is signed and required — send it exactly as returned, and send bytes that match it, or object storage rejects the upload. `Content-Type` is the type you declared on the reservation and is only a recommendation: it is not part of the signature, so a client that omits it or sends a different default still succeeds. `Content-Disposition` sets the filename the file downloads under; like `Content-Type` it is not signed. Echo every header you receive rather than picking out the ones listed here.
+             * @example {
+             *       "Content-MD5": "n4bQgYhMfWWaL+qgxVrQFA==",
+             *       "Content-Disposition": "inline; filename=\"insurance-front.jpg\"; filename*=UTF-8''insurance-front.jpg",
+             *       "Content-Type": "image/jpeg"
+             *     }
              */
-            status: "active" | "disabled";
-            /**
-             * Format: date-time
-             * @description Timestamp of the last successful delivery to this endpoint. `null` until at least one delivery succeeds.
-             * @example null
-             */
-            last_success_at: string | null;
-            /**
-             * Format: date-time
-             * @description When this endpoint was disabled. `null` while `active`.
-             * @example null
-             */
-            disabled_at: string | null;
-            /**
-             * Format: date-time
-             * @example 2026-04-30T10:15:00Z
-             */
-            created_at: string;
-            /**
-             * Format: date-time
-             * @example 2026-04-30T10:15:00Z
-             */
-            updated_at: string;
-            /**
-             * @description HMAC-SHA256 signing secret for verifying webhook payloads. Returned by the create, and by a retry of it with the same `Idempotency-Key` until the secret is rotated; never included in reads.
-             * @example whsec_abcdefghijklmnopqrstuvwxyz0123456789ABCD
-             */
-            signing_secret: string;
+            upload_headers: {
+                [key: string]: string;
+            };
         };
-        /** @description Request body for registering a new webhook endpoint. Your organization may have at most one active endpoint at a time. */
-        WebhookEndpointCreate: {
+        /** @description Metadata for a one-time-use upload slot. The actual bytes are not transmitted on this call. */
+        UploadCreate: {
             /**
-             * Format: uri
-             * @description The URL Lithos will POST webhook events to. It must be `https://` on port 443, and its host must resolve in public DNS to a public address: private, loopback, link-local and reserved addresses are rejected. Lithos checks the host again before every delivery.
-             * @example https://verda.example.com/hooks
+             * @description Original filename, preserved on the durable Document.
+             * @example insurance-card-front.jpg
              */
-            url: string;
+            filename: string;
+            /**
+             * @description MIME type of the file, matched exactly: lowercase, no parameters: `image/jpeg`, `image/png`, `image/heic` or `application/pdf`; any other value returns `415 upload.unsupported_type`.
+             * @example image/jpeg
+             */
+            content_type: string;
+            /**
+             * @description Exact file size in bytes. Over 25 MB (26,214,400 bytes) returns `413 upload.too_large`. Redeeming an upload whose bytes are a different size returns `422 upload.size_mismatch`.
+             * @example 184320
+             */
+            byte_size: number;
+            /**
+             * @description Base64-encoded MD5 digest of the file bytes (22 characters plus `==`); anything else returns `422 validation.failed`. Storage refuses a `PUT` whose bytes don't match it (`400 BadDigest`), and redeeming an upload whose bytes never arrived returns `422 upload.invalid_checksum`.
+             * @example n4bQgYhMfWWaL+qgxVrQFA==
+             */
+            checksum: string;
         };
         /** @description One event sent, or waiting to be sent, to your endpoint. The row keeps how many attempts were made and the outcome of the most recent one; earlier attempts are not kept. The event fields (`event_id`, `event_type`, `resource_id`, `occurred_at`, `data`) are the ones the envelope carried. */
         WebhookDelivery: {
@@ -4403,254 +6781,41 @@ export interface components {
             data: components["schemas"]["WebhookDelivery"][];
             pagination: components["schemas"]["Pagination"];
         };
-        /** @description A typed link to a resource the message is about. Resolve it from the matching endpoint. */
-        InquiryReference: {
+        WebhookEndpoint: {
+            /** @example whe_01HZX9Q2K7 */
+            id: string;
             /**
-             * @example encounter
+             * Format: uri
+             * @example https://verda.example.com/hooks
+             */
+            url: string;
+            /**
+             * @example active
              * @enum {string}
              */
-            type: "encounter" | "prescription" | "care_plan" | "order";
+            status: "active" | "disabled";
             /**
-             * @description Public ID of the referenced resource.
-             * @example enc_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             * Format: date-time
+             * @example 2026-05-01T09:00:00Z
              */
-            id: string;
-        };
-        /** clinician sender */
-        InquiryClinicianSender: {
+            last_success_at: string | null;
             /**
-             * @description discriminator enum property added by openapi-typescript
-             * @enum {string}
+             * Format: date-time
+             * @example 2026-05-01T12:30:00Z
              */
-            type: "clinician";
-            /** @example staff_test_01HXNS1A2B3C4D5E6F7G8H9JKM */
-            id: string;
-            /** @example Alana */
-            first_name: string | null;
-            /** @example Reyes */
-            last_name: string | null;
+            disabled_at: string | null;
             /**
-             * @description Clinician credentials (e.g. `MD`).
-             * @example MD
+             * @description Why this endpoint was disabled. `null` while `active`. `disabled_by_partner`: you called `POST /v1/webhook_endpoints/{id}/disable`. `consecutive_delivery_failures`: Lithos disabled it after 5 deliveries in a row ran out of retries. `manually_disabled` and `organization_archived`: Lithos disabled it. `null` on a disabled endpoint means Lithos has no reason on record. To receive events again, register a new endpoint.
+             * @example consecutive_delivery_failures
+             * @enum {string|null}
              */
-            credentials: string;
+            disabled_reason: "disabled_by_partner" | "consecutive_delivery_failures" | "manually_disabled" | "organization_archived" | null;
             /**
-             * @description Profile picture, `null` when none is set.
-             * @example https://workoscdn.com/images/v1/abc123
-             */
-            profile_picture_url: string | null;
-        };
-        /** care-team sender */
-        InquiryCareTeamSender: {
-            /**
-             * @description discriminator enum property added by openapi-typescript
-             * @enum {string}
-             */
-            type: "care_team";
-            /** @example staff_test_01HXNS1A2B3C4D5E6F7G8H9JKM */
-            id: string;
-            /** @example Alana */
-            first_name: string | null;
-            /** @example Reyes */
-            last_name: string | null;
-            /**
-             * @description Always `null` — credentials belong to a clinician.
+             * Format: date-time
+             * @description End of the 24-hour transition after a rotation. Until then, deliveries are also signed with the previous secret. `null` when only the current secret signs.
              * @example null
              */
-            credentials: null;
-            /**
-             * @description Profile picture, `null` when none is set.
-             * @example https://workoscdn.com/images/v1/abc123
-             */
-            profile_picture_url: string | null;
-        };
-        /** patient sender */
-        InquiryPatientSender: {
-            /**
-             * @description discriminator enum property added by openapi-typescript
-             * @enum {string}
-             */
-            type: "patient";
-            /** @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
-            id: string;
-            /** @example Avery */
-            first_name: string;
-            /** @example Chen */
-            last_name: string;
-        };
-        /** @description Who sent the message. Branch on `type`: a `clinician`/`care_team` member, or the `patient`. */
-        InquirySender: components["schemas"]["InquiryClinicianSender"] | components["schemas"]["InquiryCareTeamSender"] | components["schemas"]["InquiryPatientSender"];
-        InquiryMessage: {
-            /** @example msg_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
-            id: string;
-            /** @constant */
-            object: "message";
-            /** @example Is it okay to rotate injection sites? */
-            body: string;
-            sender: components["schemas"]["InquirySender"];
-            attachments: components["schemas"]["Document"][];
-            /**
-             * Format: date-time
-             * @example 2026-04-30T18:00:30Z
-             */
-            created_at: string;
-        };
-        /** @description Relay a patient reply into an open inquiry. */
-        InquiryMessageCreate: {
-            /** @example Thanks — one more question. */
-            body: string;
-            /**
-             * @description Files to attach to the message, by id. Each id is either a one-time upload to redeem (`upl_…`, from `POST /v1/uploads`) or an existing patient document to reattach as-is (`doc_…`). Uploads are redeemed into patient documents on attach, so an upload id is single-use. An upload attached this way becomes a patient Document with category `message_attachment`, listed with the patient's other documents; a reattached document keeps its category. On read, every attachment comes back as a full Document.
-             * @example [
-             *       "upl_test_01HXNP1A2B3C4D5E6F7G8H9JKM",
-             *       "doc_test_01HXDC1A2B3C4D5E6F7G8H9JKM"
-             *     ]
-             */
-            attachments?: string[];
-        };
-        /** @description Open an inquiry on the patient's behalf with a first (patient-voiced) message. */
-        InquiryCreate: {
-            /** @example Injection site question */
-            subject: string;
-            /** @description What the inquiry is about — set once when it opens. */
-            references?: components["schemas"]["InquiryReference"][];
-            message: {
-                /** @example Can I rotate injection sites? */
-                body: string;
-                /**
-                 * @description Files to attach to the message, by id. Each id is either a one-time upload to redeem (`upl_…`, from `POST /v1/uploads`) or an existing patient document to reattach as-is (`doc_…`). Uploads are redeemed into patient documents on attach, so an upload id is single-use. An upload attached this way becomes a patient Document with category `message_attachment`, listed with the patient's other documents; a reattached document keeps its category. On read, every attachment comes back as a full Document.
-                 * @example [
-                 *       "upl_test_01HXNP1A2B3C4D5E6F7G8H9JKM",
-                 *       "doc_test_01HXDC1A2B3C4D5E6F7G8H9JKM"
-                 *     ]
-                 */
-                attachments?: string[];
-            };
-        };
-        /** @description Close an inquiry with a reason and a note. */
-        InquiryClose: {
-            /**
-             * @example duplicate
-             * @enum {string}
-             */
-            reason: "duplicate" | "cancelled" | "out_of_scope" | "other";
-            /**
-             * @description Why the inquiry is being closed, in the care team's own words. Surfaces as `closed_note`.
-             * @example Redirected to billing.
-             */
-            note: string;
-        };
-        InquirySummary: {
-            /** @example inq_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
-            id: string;
-            /** @constant */
-            object: "inquiry";
-            /** @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
-            patient_id: string;
-            /** @example Injection site question */
-            subject: string;
-            /**
-             * @description Collapsed lifecycle.
-             * @enum {string}
-             */
-            status: "open" | "resolved" | "closed";
-            /**
-             * @description Who owes the next move while open; null once terminal.
-             * @enum {string|null}
-             */
-            awaiting: "patient" | "staff" | null;
-            /** @description What the inquiry is about. Resolve each from the matching endpoint. */
-            references: components["schemas"]["InquiryReference"][];
-            /**
-             * @description Present only when `status` is `closed`.
-             * @enum {string}
-             */
-            closed_reason?: "auto_closed" | "duplicate" | "cancelled" | "out_of_scope" | "other";
-            /**
-             * @description Why the inquiry was closed, in words, written for you to read and act on. Present only when `status` is `closed`.
-             * @example The patient should call the pharmacy directly about the delayed shipment.
-             */
-            closed_note?: string;
-            /**
-             * Format: date-time
-             * @example 2026-04-30T18:00:30Z
-             */
-            created_at: string;
-            /**
-             * Format: date-time
-             * @example 2026-04-30T18:05:00Z
-             */
-            last_message_at: string | null;
-        };
-        Inquiry: {
-            /** @example inq_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
-            id: string;
-            /** @constant */
-            object: "inquiry";
-            /** @example pat_test_01HX9N4K8RBGFYPQ7T2VDSCMWZ */
-            patient_id: string;
-            /** @example Injection site question */
-            subject: string;
-            /**
-             * @description Collapsed lifecycle.
-             * @enum {string}
-             */
-            status: "open" | "resolved" | "closed";
-            /**
-             * @description Who owes the next move while open; null once terminal.
-             * @enum {string|null}
-             */
-            awaiting: "patient" | "staff" | null;
-            /** @description What the inquiry is about. Resolve each from the matching endpoint. */
-            references: components["schemas"]["InquiryReference"][];
-            /**
-             * @description Present only when `status` is `closed`.
-             * @enum {string}
-             */
-            closed_reason?: "auto_closed" | "duplicate" | "cancelled" | "out_of_scope" | "other";
-            /**
-             * @description Why the inquiry was closed, in words, written for you to read and act on. Present only when `status` is `closed`.
-             * @example The patient should call the pharmacy directly about the delayed shipment.
-             */
-            closed_note?: string;
-            /**
-             * Format: date-time
-             * @example 2026-04-30T18:00:30Z
-             */
-            created_at: string;
-            /**
-             * Format: date-time
-             * @example 2026-04-30T18:05:00Z
-             */
-            last_message_at: string | null;
-            /** @description The message thread (present on show + after a write). */
-            messages: components["schemas"]["InquiryMessage"][];
-        };
-        InquiryListResponse: {
-            data: components["schemas"]["InquirySummary"][];
-            pagination: components["schemas"]["Pagination"];
-        };
-        /** @description The care-team message relayed to the patient when the encounter is completed. */
-        PatientMessage: {
-            /**
-             * @description The message body, in Markdown.
-             * @example Hi Avery,
-             *
-             *     Start at **0.25 mg** weekly for 4 weeks, then we'll reassess.
-             */
-            body: string;
-            /** @description Files to relay alongside the message. Empty when there are none. */
-            attachments: components["schemas"]["Document"][];
-        };
-        SandboxTestClock: {
-            /** @example clk_test_01HZX9Q2K7M3N4P5Q6R7S8T9V0 */
-            id: string;
-            /**
-             * Format: date-time
-             * @description The clock's current simulated time. Advancing the clock moves this forward.
-             * @example 2026-06-19T10:15:00Z
-             */
-            frozen_time: string;
+            previous_signing_secret_expires_at: string | null;
             /**
              * Format: date-time
              * @example 2026-04-30T10:15:00Z
@@ -4662,45 +6827,79 @@ export interface components {
              */
             updated_at: string;
         };
-        SandboxSignupRequest: {
+        /** @description Request body for registering a new webhook endpoint. Your organization may have at most one active endpoint at a time. */
+        WebhookEndpointCreate: {
             /**
-             * Format: email
-             * @description Your email. Any domain; it is not verified.
-             * @example you@yourcompany.com
+             * Format: uri
+             * @description The URL Lithos will POST webhook events to. It must be `https://` on port 443, and its host must resolve in public DNS to a public address: private, loopback, link-local and reserved addresses are rejected. Lithos checks the host again before every delivery.
+             * @example https://verda.example.com/hooks
              */
-            email: string;
-            /**
-             * @description What to call the sandbox organization. A short random suffix keeps each one distinct.
-             * @example Eucardia Health
-             */
-            organization_name: string;
+            url: string;
         };
-        SandboxCredentials: {
-            data: {
-                organization: {
-                    /** @example org_01JC3M8Q7XVKZ5N2H4W6Y8T0BC */
-                    id: string;
-                    /** @example Eucardia Health (sandbox 7QK2ZD) */
-                    name: string;
-                };
-                /** @example client_01JC3M8Q7XVKZ5N2H4W6Y8T0BC */
-                client_id: string;
-                /**
-                 * @description Shown once, here. Lithos does not store it and cannot show it again.
-                 * @example sk_sandbox_…
-                 */
-                client_secret: string;
-                /**
-                 * Format: uri
-                 * @example https://api.sandbox.lithoshealth.com/v1/oauth2/token
-                 */
-                token_url: string;
-                /**
-                 * Format: uri
-                 * @example https://api.sandbox.lithoshealth.com/v1
-                 */
-                api_base_url: string;
-            };
+        WebhookEndpointCreateResponse: {
+            /**
+             * @description Lithos webhook endpoint identifier.
+             * @example whe_test_01HXWH1A2B3C4D5E6F7G8H9JKM
+             */
+            id: string;
+            /**
+             * Format: uri
+             * @example https://verda.example.com/hooks
+             */
+            url: string;
+            /**
+             * @example active
+             * @enum {string}
+             */
+            status: "active" | "disabled";
+            /**
+             * Format: date-time
+             * @description Timestamp of the last successful delivery to this endpoint. `null` until at least one delivery succeeds.
+             * @example null
+             */
+            last_success_at: string | null;
+            /**
+             * Format: date-time
+             * @description When this endpoint was disabled. `null` while `active`.
+             * @example null
+             */
+            disabled_at: string | null;
+            /**
+             * @description Why this endpoint was disabled. `null` while `active`, so always `null` here.
+             * @example null
+             */
+            disabled_reason: string | null;
+            /**
+             * Format: date-time
+             * @description End of the 24-hour transition after a rotation. Until then, deliveries are also signed with the previous secret. `null` when only the current secret signs.
+             * @example 2026-05-01T10:15:00Z
+             */
+            previous_signing_secret_expires_at: string | null;
+            /**
+             * Format: date-time
+             * @example 2026-04-30T10:15:00Z
+             */
+            created_at: string;
+            /**
+             * Format: date-time
+             * @example 2026-04-30T10:15:00Z
+             */
+            updated_at: string;
+            /**
+             * @description HMAC-SHA256 signing secret for verifying webhook payloads. Returned by the create, by a retry of the create with the same `Idempotency-Key` until the secret is rotated, and by `POST /v1/webhook_endpoints/{id}/rotate_secret`. Never included in reads. Verify each delivery's `X-Lithos-Signature` header with it, as the Webhooks guide shows.
+             * @example whsec_abcdefghijklmnopqrstuvwxyz0123456789ABCD
+             */
+            signing_secret: string;
+        };
+        WebhookEndpointListResponse: {
+            data: components["schemas"]["WebhookEndpoint"][];
+        };
+        WebhookEndpointRotateSecret: {
+            /**
+             * @description Use only if a secret may be compromised. `true` revokes every existing secret at once, including one still in its 24-hour transition, and is allowed during a transition. Deliveries are then signed with the new secret only. Defaults to `false`.
+             * @example false
+             */
+            revoke_previous_secret?: boolean;
         };
         /**
          * @description Base envelope every webhook delivery uses. Payloads are thin —
@@ -4709,9 +6908,8 @@ export interface components {
          *     `EncounterCompletedEvent`) extend this base, pin `type` to a
          *     constant value, and refine `resource_id` with the matching ID
          *     pattern. To act on an event, read `resource_id` and call the
-         *     matching `GET` endpoint. A few events add one more field, for a
-         *     fact the named resource does not itself hold; each such type
-         *     declares it.
+         *     matching `GET` endpoint. A few events add a field you need to
+         *     act on the event; each such type declares it.
          */
         WebhookEvent: {
             /**
@@ -4730,7 +6928,7 @@ export interface components {
              * @example 2026-04-30T15:30:00Z
              */
             created_at: string;
-            /** @description ID of the affected resource. The prefix matches the event family (`enc_` for `encounter.*`, `cpl_` for `care_plan.*`, `ord_` for `order.*`, `inq_` for `inquiry.*`, `lbr_` for `lab_requisition.*`, `appt_` for `appointment.*`). Fetch the resource via its `GET` endpoint to act on the event. */
+            /** @description ID of the affected resource. The prefix matches the event family (`enc_` for `encounter.*`, `cpl_` for `care_plan.*`, `ord_` for `order.*`, `inq_` for `inquiry.*`, `lbr_` for `lab_requisition.*`, `lres_` for `lab_result.*`, `appt_` for `appointment.*`). Fetch the resource via its `GET` endpoint to act on the event. */
             resource_id: string;
         };
         EncounterCreatedEvent: components["schemas"]["WebhookEvent"] & {
@@ -4787,6 +6985,20 @@ export interface components {
              */
             resource_id?: string;
         };
+        CarePlanPendingReviewEvent: components["schemas"]["WebhookEvent"] & {
+            /** @constant */
+            type?: "care_plan.pending_review";
+            /**
+             * @description ID of the care plan that returned to `pending_review`.
+             * @example cpl_test_01HXCP1A2B3C4D5E6F7G8H9JKM
+             */
+            resource_id?: string;
+            /**
+             * @description The initial encounter that was canceled.
+             * @example enc_test_01HXEN1A2B3C4D5E6F7G8H9JKM
+             */
+            canceled_encounter_id: string;
+        };
         CarePlanIneligibleEvent: components["schemas"]["WebhookEvent"] & {
             /** @constant */
             type?: "care_plan.ineligible";
@@ -4804,6 +7016,20 @@ export interface components {
              * @example cpl_test_01HXCP1A2B3C4D5E6F7G8H9JKM
              */
             resource_id?: string;
+        };
+        CarePlanRequirementsMetEvent: components["schemas"]["WebhookEvent"] & {
+            /** @constant */
+            type?: "care_plan.requirements_met";
+            /**
+             * @description ID of the care plan whose requirements are now met.
+             * @example cpl_test_01HXCP1A2B3C4D5E6F7G8H9JKM
+             */
+            resource_id?: string;
+            /**
+             * @description ID of the care plan's patient.
+             * @example pat_test_01HXPT1A2B3C4D5E6F7G8H9JKM
+             */
+            patient_id: string;
         };
         OrderCreatedEvent: components["schemas"]["WebhookEvent"] & {
             /** @constant */
@@ -4828,6 +7054,33 @@ export interface components {
             type?: "order.placed";
             /**
              * @description ID of the order the pharmacy accepted.
+             * @example ord_test_01HXR1A2B3C4D5E6F7G8H9JKMN
+             */
+            resource_id?: string;
+        };
+        OrderTrackingAvailableEvent: components["schemas"]["WebhookEvent"] & {
+            /** @constant */
+            type?: "order.tracking_available";
+            /**
+             * @description ID of the order with the tracking number.
+             * @example ord_test_01HXR1A2B3C4D5E6F7G8H9JKMN
+             */
+            resource_id?: string;
+        };
+        OrderShippedEvent: components["schemas"]["WebhookEvent"] & {
+            /** @constant */
+            type?: "order.shipped";
+            /**
+             * @description ID of the order that shipped.
+             * @example ord_test_01HXR1A2B3C4D5E6F7G8H9JKMN
+             */
+            resource_id?: string;
+        };
+        OrderDeliveredEvent: components["schemas"]["WebhookEvent"] & {
+            /** @constant */
+            type?: "order.delivered";
+            /**
+             * @description ID of the delivered order.
              * @example ord_test_01HXR1A2B3C4D5E6F7G8H9JKMN
              */
             resource_id?: string;
@@ -4904,6 +7157,24 @@ export interface components {
              */
             resource_id?: string;
         };
+        LabResultReadyEvent: components["schemas"]["WebhookEvent"] & {
+            /** @constant */
+            type?: "lab_result.ready";
+            /**
+             * @description ID of the lab result.
+             * @example lres_test_01HXRS1A2B3C4D5E6F7G8H9JKM
+             */
+            resource_id?: string;
+        };
+        LabResultRejectedEvent: components["schemas"]["WebhookEvent"] & {
+            /** @constant */
+            type?: "lab_result.rejected";
+            /**
+             * @description ID of the lab result.
+             * @example lres_test_01HXRS1A2B3C4D5E6F7G8H9JKM
+             */
+            resource_id?: string;
+        };
         EncounterAbandonedEvent: components["schemas"]["WebhookEvent"] & {
             /** @constant */
             type?: "encounter.abandoned";
@@ -4934,6 +7205,12 @@ export interface components {
              * @example 72
              */
             abandonment_threshold_hours: number;
+            /**
+             * Format: date-time
+             * @description When Lithos cancels the encounter if nothing is booked by then: your organization's cancellation period after `abandoned_since`. The same on every repeat of this event.
+             * @example 2026-09-17T15:00:00Z
+             */
+            abandonment_cancelable_from: string;
         };
         InquiryCreatedEvent: components["schemas"]["WebhookEvent"] & {
             /** @constant */
@@ -5046,6 +7323,7 @@ export interface components {
             height_cm: number;
             weight_kg: number;
             comorbidities?: ("htn" | "t2d" | "dyslipidemia" | "osa" | "other")[];
+            comorbidities_other?: string;
             mtc_men2_personal: boolean;
             mtc_men2_family: boolean;
             thyroid_cancer: boolean;
@@ -5062,16 +7340,33 @@ export interface components {
             eating_disorder: boolean;
             recent_cardiac_event: boolean;
             unmanaged_mental_illness: boolean;
-            pregnancy: boolean;
+            pregnancy?: boolean;
+            pregnant?: boolean;
+            breastfeeding?: boolean;
+            planning_pregnancy?: boolean;
+            current_medications?: string[];
+            allergies?: string[];
             medications_allergies?: string[];
             current_recent_glp1_use?: string;
             prior_weight_loss_meds?: string[];
             cancer_treatment_or_steroids?: boolean;
             ibd_diagnosis?: boolean;
             already_on_glp1?: boolean;
+            naion_history?: boolean;
+            optic_neuritis_history?: boolean;
+            bowel_fistula_history?: boolean;
+            bowel_obstruction_history?: boolean;
+            serious_allergic_reaction_to_requested_medication?: boolean;
+            recent_wish_to_be_dead?: boolean;
+            recent_better_off_dead_thoughts?: boolean;
+            suicidal_thoughts_past_week?: boolean;
+            suicide_attempt_ever?: boolean;
+            /** @enum {string} */
+            suicide_attempt_timing?: "within_12_months" | "more_than_12_months";
+            suicidal_thoughts_current?: boolean;
             full_body_photo_upload_id?: string;
             current_glp1_dosage_upload_id?: string;
-        };
+        } & (unknown | unknown);
         /** @description Shape of `intake_form.data` on a `weight_management` / `follow_up` encounter. */
         WeightManagementFollowUpIntake: {
             current_medication: string;
@@ -5080,19 +7375,190 @@ export interface components {
             /** @enum {string} */
             adherence: "on_schedule" | "missed_doses";
             last_dose_gap_days?: number;
+            /** @enum {string} */
+            requested_dose_change?: "titrate_up" | "titrate_down" | "stay_the_same";
             weight_kg: number;
             side_effects?: string[];
             health_changes?: string;
             current_glp1_dosage_upload_id?: string;
+            pregnant?: boolean;
+            breastfeeding?: boolean;
+            planning_pregnancy?: boolean;
+            sudden_vision_loss?: boolean;
+            sudden_blurry_vision?: boolean;
         };
-        /** @description Shape of `intake_form.data` on a `lipid_management` / `initial` encounter. */
+        /** @description Shape of `intake_form.data` on a `glp1_microdose` / `initial` encounter. */
+        Glp1MicrodoseInitialIntake: {
+            height_cm: number;
+            weight_kg: number;
+            comorbidities?: ("htn" | "t2d" | "dyslipidemia" | "osa" | "other")[];
+            comorbidities_other?: string;
+            current_medications: string[];
+            allergies: string[];
+            prior_weight_loss_meds: string[];
+            oral_contraceptive?: boolean;
+            goal: string;
+            mtc_men2_personal: boolean;
+            mtc_men2_family: boolean;
+            thyroid_cancer: boolean;
+            pancreatitis_pancreatic_ca: boolean;
+            hepatitis_liver_disease: boolean;
+            uncontrolled_diabetes: boolean;
+            t1d_or_insulin_secretagogue: boolean;
+            kidney_disease: boolean;
+            retinopathy: boolean;
+            triglycerides_over_500: boolean;
+            gallbladder: boolean;
+            gastroparesis_sbo: boolean;
+            recent_bariatric_losing: boolean;
+            eating_disorder: boolean;
+            recent_cardiac_event: boolean;
+            unmanaged_mental_illness: boolean;
+            drug_hypersensitivity: boolean;
+            active_other_glp1_prescription: boolean;
+            suicidal_thoughts_current?: boolean;
+            pregnancy?: boolean;
+            pregnant?: boolean;
+            breastfeeding?: boolean;
+            planning_pregnancy?: boolean;
+            bowel_fistula_history?: boolean;
+            bowel_obstruction_history?: boolean;
+            naion_history?: boolean;
+            optic_neuritis_history?: boolean;
+            cancer_treatment_last_3_years: boolean;
+            daily_steroid_use: boolean;
+            ibd_diagnosis: boolean;
+            gi_clearance_upload_id?: string;
+            glp1_ever_used: boolean;
+            already_on_glp1: boolean;
+            /** @enum {string} */
+            glp1_current_drug?: "semaglutide" | "tirzepatide" | "other";
+            glp1_current_drug_other?: string;
+            glp1_current_dose_mg?: number;
+            glp1_length_of_use_weeks?: number;
+            /** Format: date */
+            glp1_last_dose_date?: string;
+            current_glp1_dosage_upload_id?: string;
+            /** @enum {string} */
+            glp1_desired_direction?: "decrease" | "same";
+            recent_wish_to_be_dead: boolean;
+            recent_better_off_dead_thoughts: boolean;
+            suicidal_thoughts_past_week: boolean;
+            suicide_attempt_ever: boolean;
+            /** @enum {string} */
+            suicide_attempt_timing?: "within_12_months" | "more_than_12_months";
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & (unknown | unknown));
+        /** @description Shape of `intake_form.data` on a `glp1_microdose` / `follow_up` encounter. */
+        Glp1MicrodoseFollowUpIntake: {
+            /** @enum {string} */
+            glp1_current_drug: "semaglutide" | "tirzepatide";
+            glp1_current_dose_mg: number;
+            missed_doses: number;
+            /** Format: date */
+            glp1_last_dose_date: string;
+            weight_kg: number;
+            side_effects: ("none" | "nausea_vomiting" | "severe_abdominal_pain" | "gallbladder_symptoms" | "dehydration" | "other")[];
+            side_effects_other?: string;
+            new_diagnosis?: string;
+            current_medications: string[];
+            allergies: string[];
+            pregnancy?: boolean;
+            pregnant?: boolean;
+            breastfeeding?: boolean;
+            planning_pregnancy?: boolean;
+            sudden_vision_loss?: boolean;
+            sudden_blurry_vision?: boolean;
+            /** @enum {string} */
+            requested_change: "continue" | "hold" | "stop" | "move_to_low_dose" | "move_to_weight_management";
+        } & (unknown & (unknown | unknown));
+        /** @description Shape of `intake_form.data` on a `weight_management_low_dose` / `initial` encounter. */
+        WeightManagementLowDoseInitialIntake: {
+            height_cm: number;
+            weight_kg: number;
+            comorbidities?: ("htn" | "t2d" | "dyslipidemia" | "osa" | "other")[];
+            comorbidities_other?: string;
+            current_medications: string[];
+            allergies: string[];
+            prior_weight_loss_meds: string[];
+            oral_contraceptive?: boolean;
+            mtc_men2_personal: boolean;
+            mtc_men2_family: boolean;
+            thyroid_cancer: boolean;
+            pancreatitis_pancreatic_ca: boolean;
+            hepatitis_liver_disease: boolean;
+            uncontrolled_diabetes: boolean;
+            t1d_or_insulin_secretagogue: boolean;
+            kidney_disease: boolean;
+            retinopathy: boolean;
+            triglycerides_over_500: boolean;
+            gallbladder: boolean;
+            gastroparesis_sbo: boolean;
+            recent_bariatric_losing: boolean;
+            eating_disorder: boolean;
+            recent_cardiac_event: boolean;
+            unmanaged_mental_illness: boolean;
+            drug_hypersensitivity: boolean;
+            active_other_glp1_prescription: boolean;
+            suicidal_thoughts_current?: boolean;
+            pregnancy?: boolean;
+            pregnant?: boolean;
+            breastfeeding?: boolean;
+            planning_pregnancy?: boolean;
+            bowel_fistula_history?: boolean;
+            bowel_obstruction_history?: boolean;
+            naion_history?: boolean;
+            optic_neuritis_history?: boolean;
+            cancer_treatment_last_3_years: boolean;
+            daily_steroid_use: boolean;
+            ibd_diagnosis: boolean;
+            gi_clearance_upload_id?: string;
+            glp1_ever_used: boolean;
+            already_on_glp1: boolean;
+            /** @enum {string} */
+            glp1_current_drug?: "semaglutide" | "tirzepatide" | "other";
+            glp1_current_drug_other?: string;
+            glp1_current_dose_mg?: number;
+            glp1_length_of_use_weeks?: number;
+            /** Format: date */
+            glp1_last_dose_date?: string;
+            current_glp1_dosage_upload_id?: string;
+            /** @enum {string} */
+            glp1_desired_direction?: "decrease" | "increase" | "same";
+            recent_wish_to_be_dead: boolean;
+            recent_better_off_dead_thoughts: boolean;
+            suicidal_thoughts_past_week: boolean;
+            suicide_attempt_ever: boolean;
+            /** @enum {string} */
+            suicide_attempt_timing?: "within_12_months" | "more_than_12_months";
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown & (unknown | unknown));
+        /** @description Shape of `intake_form.data` on a `weight_management_low_dose` / `follow_up` encounter. */
+        WeightManagementLowDoseFollowUpIntake: {
+            /** @enum {string} */
+            glp1_current_drug: "semaglutide" | "tirzepatide";
+            glp1_current_dose_mg: number;
+            weeks_at_dose: number;
+            missed_doses: number;
+            /** Format: date */
+            glp1_last_dose_date: string;
+            weight_kg: number;
+            side_effects: ("none" | "nausea_vomiting" | "severe_abdominal_pain" | "gallbladder_symptoms" | "dehydration" | "other")[];
+            side_effects_other?: string;
+            new_diagnosis?: string;
+            current_medications: string[];
+            allergies: string[];
+            pregnancy?: boolean;
+            pregnant?: boolean;
+            breastfeeding?: boolean;
+            planning_pregnancy?: boolean;
+            sudden_vision_loss?: boolean;
+            sudden_blurry_vision?: boolean;
+            /** @enum {string} */
+            requested_change: "continue" | "titrate_up" | "hold" | "stop" | "move_to_weight_management";
+        } & (unknown & (unknown | unknown));
+        /** @description Shape of `intake_form.data` on a `lipid_pcsk9` / `initial` encounter. */
         LipidManagementInitialIntake: {
             /** @enum {string} */
             indication: "hypercholesterolemia" | "cardiovascular_risk_reduction";
-            ldl_c: number;
-            /** Format: date */
-            ldl_c_date: string;
-            lab_report_upload_id?: string;
             /** @enum {string} */
             familial_hypercholesterolemia: "none" | "heterozygous" | "homozygous" | "unknown";
             established_atherosclerotic_cardiovascular_disease: boolean;
@@ -5101,8 +7567,13 @@ export interface components {
             cirrhosis: boolean;
             severe_hepatic_impairment: boolean;
             severe_renal_impairment: boolean;
-            pregnancy: boolean;
             currently_taking_cyclosporine: boolean;
+            pregnancy?: boolean;
+            pregnant?: boolean;
+            breastfeeding?: boolean;
+            planning_pregnancy?: boolean;
+            lipid_disorder_needing_specialist?: string;
+            emergency_symptoms_now?: ("chest_pain_or_pressure" | "new_weakness_or_numbness" | "facial_droop_or_speech_trouble" | "severe_shortness_of_breath" | "throat_or_facial_swelling")[];
             current_lipid_medications?: string[];
             statin_intolerance?: boolean;
             asian_ancestry?: boolean;
@@ -5110,22 +7581,1464 @@ export interface components {
             statin_interacting_medications?: string[];
             active_liver_disease?: boolean;
             latex_allergy?: boolean;
+            current_medications?: string[];
+            allergies?: string[];
             medications_allergies?: string[];
-        };
-        /** @description Shape of `intake_form.data` on a `lipid_management` / `follow_up` encounter. */
+        } & (unknown | unknown);
+        /** @description Shape of `intake_form.data` on a `lipid_pcsk9` / `follow_up` encounter. */
         LipidManagementFollowUpIntake: {
             /** @enum {string} */
             adherence: "on_schedule" | "missed_doses";
-            ldl_c: number;
-            /** Format: date */
-            ldl_c_date: string;
             /** @enum {string} */
             familial_hypercholesterolemia_responsive?: "responsive" | "non_responsive" | "not_applicable";
             side_effects?: string[];
             health_changes?: string;
+            pregnant?: boolean;
+            breastfeeding?: boolean;
+            planning_pregnancy?: boolean;
+        };
+        /** @description Shape of `intake_form.data` on a `acne` / `initial` encounter. */
+        AcneInitialIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            current_medications?: string[];
+            allergies?: string[];
+            affected_areas: ("face" | "chest" | "back" | "shoulders" | "neck")[];
+            /** @enum {string} */
+            condition_duration: "under_3_months" | "3_to_12_months" | "1_to_5_years" | "over_5_years";
+            lesion_types: ("blackheads_whiteheads" | "red_bumps" | "pus_bumps" | "deep_painful_nodules")[];
+            /** @enum {string} */
+            scarring: "none" | "past" | "active";
+            rapid_worsening: boolean;
+            /** @enum {string} */
+            daily_life_impact: "none" | "mild" | "moderate" | "severe";
+            severe_nodulocystic_acne: boolean;
+            systemic_symptoms: boolean;
+            menstrual_irregularity_or_excess_hair?: boolean;
+            prior_products?: string[];
+            oral_antibiotic_last_3_months: boolean;
+            oral_antibiotic_courses: number;
+            /** @enum {string} */
+            isotretinoin_use: "never" | "current" | "stopped_within_1_month" | "stopped_over_1_month_ago";
+            current_prescription_retinoid: boolean;
+            recent_procedures?: string;
+            eczema_rosacea_or_broken_skin: boolean;
+            clindamycin_or_lincomycin_allergy: boolean;
+            ibd_diagnosis: boolean;
+            antibiotic_associated_colitis: boolean;
+            tetracycline_allergy: boolean;
+            trouble_swallowing_pills: boolean;
+            intracranial_hypertension: boolean;
+            hepatitis_liver_disease: boolean;
+            benzoyl_peroxide_attested: boolean;
+            skin_scan_metrics?: Record<string, never>;
+            face_front_photo_upload_id: string;
+            face_left_photo_upload_id: string;
+            face_right_photo_upload_id: string;
+            trunk_photo_upload_id?: string;
+        };
+        /** @description Shape of `intake_form.data` on a `acne` / `follow_up` encounter. */
+        AcneFollowUpIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            current_medications?: string[];
+            allergies?: string[];
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "clear";
+            side_effects?: string[];
+            urgent_symptoms: ("severe_headache_with_vision_change" | "severe_or_bloody_diarrhea" | "painful_swallowing_or_chest_pain" | "trouble_breathing_or_swelling" | "blistering_or_peeling_rash" | "ulcerating_acne_with_fever")[];
+            new_scarring: boolean;
+            benzoyl_peroxide_attested: boolean;
+            health_changes?: string;
+            face_front_photo_upload_id?: string;
+            face_left_photo_upload_id?: string;
+            face_right_photo_upload_id?: string;
+        };
+        /** @description Shape of `intake_form.data` on a `hyperpigmentation_photoaging` / `initial` encounter. */
+        HyperpigmentationPhotoagingInitialIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            current_medications?: string[];
+            allergies?: string[];
+            sulfite_allergy: boolean;
+            main_concerns: ("dark_spots" | "melasma" | "post_acne_marks" | "uneven_tone" | "freckles" | "fine_lines" | "texture" | "deep_wrinkles_or_sagging")[];
+            affected_areas: ("face" | "neck" | "hands")[];
+            /** @enum {string} */
+            condition_duration: "under_3_months" | "3_to_12_months" | "1_to_5_years" | "over_5_years";
+            triggers?: ("sun" | "pregnancy" | "hormonal_contraception" | "other")[];
+            fitzpatrick_skin_type: number;
+            prior_products?: string[];
+            hydroquinone_last_2_months: boolean;
+            hydroquinone_over_4_months_continuous: boolean;
+            current_prescription_retinoid: boolean;
+            /** @enum {string} */
+            isotretinoin_use: "never" | "current" | "stopped_within_1_month" | "stopped_over_1_month_ago";
+            recent_procedures?: string;
+            peel_or_laser_last_4_weeks: boolean;
+            daily_sunscreen_use: boolean;
+            sunscreen_attested: boolean;
+            atypical_spot: boolean;
+            atypical_spot_signs?: ("new_or_changing" | "irregular_border" | "multiple_colors" | "raised" | "bleeding" | "itching" | "larger_than_pencil_eraser")[];
+            /** @enum {string} */
+            skin_cancer_history: "none" | "melanoma" | "other_skin_cancer";
+            family_skin_cancer_history: boolean;
+            blue_gray_darkening: boolean;
+            eczema_rosacea_or_broken_skin: boolean;
+            vitiligo_or_depigmenting_disease: boolean;
+            persistent_redness_or_flushing: boolean;
+            active_acne: boolean;
+            skin_scan_metrics?: Record<string, never>;
+            face_front_photo_upload_id: string;
+            face_left_photo_upload_id: string;
+            face_right_photo_upload_id: string;
+            spot_closeup_photo_upload_id: string;
+        };
+        /** @description Shape of `intake_form.data` on a `hyperpigmentation_photoaging` / `follow_up` encounter. */
+        HyperpigmentationPhotoagingFollowUpIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            current_medications?: string[];
+            allergies?: string[];
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "clear";
+            side_effects?: string[];
+            urgent_symptoms: "trouble_breathing_or_swelling"[];
+            blue_gray_darkening: boolean;
+            atypical_spot: boolean;
+            atypical_spot_signs?: ("new_or_changing" | "irregular_border" | "multiple_colors" | "raised" | "bleeding" | "itching" | "larger_than_pencil_eraser")[];
+            sunscreen_attested: boolean;
+            hydroquinone_over_4_months_continuous: boolean;
+            /** @enum {string} */
+            isotretinoin_use?: "never" | "current" | "stopped_within_1_month" | "stopped_over_1_month_ago";
+            health_changes?: string;
+            face_front_photo_upload_id?: string;
+            face_left_photo_upload_id?: string;
+            face_right_photo_upload_id?: string;
+            spot_closeup_photo_upload_id?: string;
+        };
+        /** @description Shape of `intake_form.data` on a `eyelash_growth` / `initial` encounter. */
+        EyelashGrowthInitialIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            bimatoprost_or_benzalkonium_allergy: boolean;
+            patchy_lash_loss: boolean;
+            eyelid_lump_sore_or_inflammation: boolean;
+            current_eye_infection: boolean;
+            pulls_out_lashes_or_brows: boolean;
+            glaucoma_or_high_eye_pressure: boolean;
+            prescription_eye_drops: boolean;
+            uveitis_iritis_or_macular_edema: boolean;
+            eye_surgery: boolean;
+            upper_eyelid_surgery_or_fillers: boolean;
+            hollow_upper_eyelids: boolean;
+            contact_lenses: boolean;
+            current_medications: string[];
+            allergies: string[];
+            treatment_goals: ("longer" | "fuller" | "darker")[];
+            /** @enum {string} */
+            condition_duration: "under_3_months" | "3_to_12_months" | "1_to_5_years" | "over_5_years";
+            /** @enum {string} */
+            lash_loss_onset: "gradual" | "sudden";
+            /** @enum {string} */
+            eyes_affected: "both" | "one";
+            /** @enum {string} */
+            eye_color: "brown" | "hazel" | "green" | "blue" | "gray" | "mixed";
+            alopecia_areata: boolean;
+            thyroid_disease: boolean;
+            chemotherapy_history: boolean;
+            chemotherapy_current?: boolean;
+            /** Format: date */
+            chemotherapy_last_dose_on?: string;
+            chemotherapy_clearance_upload_id?: string;
+            prior_lash_products: string[];
+            lash_cosmetic_services: ("extensions" | "lift" | "tinting")[];
+            /** @constant */
+            side_effects_consent_attested: true;
+            face_front_photo_upload_id?: string;
+            right_eye_open_photo_upload_id?: string;
+            right_eye_closed_photo_upload_id?: string;
+            left_eye_open_photo_upload_id?: string;
+            left_eye_closed_photo_upload_id?: string;
+        };
+        /** @description Shape of `intake_form.data` on a `eyelash_growth` / `follow_up` encounter. */
+        EyelashGrowthFollowUpIntake: {
+            current_medications?: string[];
+            allergies?: string[];
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            missed_nights?: string;
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "much_better";
+            eye_symptoms: ("itching" | "redness" | "pain" | "vision_change" | "eyelid_swelling" | "discharge")[];
+            observed_changes: ("eye_color_change" | "darker_eyelid_skin" | "upper_eyelid_hollowing" | "eyelash_loss" | "cheek_hair_growth")[];
+            new_eye_conditions: ("new_eye_drops" | "glaucoma" | "uveitis" | "eye_infection" | "contact_lenses" | "eye_surgery" | "other_eye_diagnosis")[];
+            chemotherapy_started: boolean;
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            health_changes?: string;
+            /** @enum {string} */
+            requested_change: "continue" | "hold" | "stop";
+            face_front_photo_upload_id?: string;
+            right_eye_open_photo_upload_id?: string;
+            right_eye_closed_photo_upload_id?: string;
+            left_eye_open_photo_upload_id?: string;
+            left_eye_closed_photo_upload_id?: string;
+        };
+        /** @description Shape of `intake_form.data` on a `erectile_dysfunction` / `initial` encounter. */
+        ErectileDysfunctionInitialIntake: {
+            nitrate_or_poppers_use: boolean;
+            riociguat_use: boolean;
+            pde5_inhibitor_elsewhere: boolean;
+            chest_pain_or_advised_against_sex: boolean;
+            recent_cardiac_event: boolean;
+            low_blood_pressure_symptoms: boolean;
+            severe_kidney_or_liver_disease: boolean;
+            naion_retinitis_pigmentosa_or_angle_closure: boolean;
+            hypertrophic_obstructive_cardiomyopathy: boolean;
+            spinal_cord_injury_t6_or_above: boolean;
+            active_peyronies_disease: boolean;
+            sildenafil_allergy: boolean;
+            tadalafil_allergy: boolean;
+            heart_failure_last_6_months: boolean;
+            alpha_blocker_or_blood_pressure_medications: boolean;
+            cyp3a4_inhibitor_medications: boolean;
+            moderate_kidney_or_liver_disease: boolean;
+            retinal_disease_or_sudden_hearing_loss: boolean;
+            priapism_risk: boolean;
+            stable_heart_disease: boolean;
+            blood_pressure_systolic: number;
+            blood_pressure_diastolic: number;
+            /** Format: date */
+            blood_pressure_measured_on: string;
+            /** @enum {string} */
+            blood_pressure_setting: "home" | "pharmacy" | "clinic";
+            current_medications: string[];
+            allergies: string[];
+            treatment_goals: ("get_an_erection" | "keep_an_erection" | "more_confidence" | "less_planning")[];
+            /** @enum {string} */
+            condition_duration: "under_3_months" | "3_to_12_months" | "1_to_5_years" | "over_5_years";
+            /** @enum {string} */
+            ed_onset: "gradual" | "sudden";
+            /** @enum {string} */
+            erection_consistency: "every_time" | "most_times" | "sometimes";
+            morning_erections: boolean;
+            low_libido: boolean;
+            ejaculation_problems: boolean;
+            prior_ed_medications: string[];
+            /** @enum {string} */
+            climbs_two_flights: "yes" | "no" | "unsure";
+            cardiovascular_risk_factors: ("diabetes" | "high_cholesterol" | "smoking" | "sleep_apnea_symptoms" | "heart_valve_disease")[];
+            heavy_drinking_days_past_year: number;
+            regular_grapefruit: boolean;
+            related_medications: ("finasteride" | "antidepressant" | "opioid")[];
+            mood_or_anxiety: boolean;
+            pelvic_surgery_or_radiation: boolean;
+            penile_pain_curvature_or_injury: boolean;
+            /** @constant */
+            nitrate_acknowledgment_attested: true;
+        };
+        /** @description Shape of `intake_form.data` on a `erectile_dysfunction` / `follow_up` encounter. */
+        ErectileDysfunctionFollowUpIntake: {
+            blood_pressure_systolic: number;
+            blood_pressure_diastolic: number;
+            /** Format: date */
+            blood_pressure_measured_on: string;
+            /** @enum {string} */
+            blood_pressure_setting: "home" | "pharmacy" | "clinic";
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "much_better";
+            doses_last_30_days?: number;
+            side_effects: ("headache" | "flushing" | "indigestion" | "stuffy_nose" | "back_or_muscle_aches" | "vision_changes" | "hearing_changes")[];
+            new_cardiac_symptoms: boolean;
+            nitrate_or_poppers_use: boolean;
+            current_medications?: string[];
+            allergies?: string[];
+            health_changes?: string;
+            /** @enum {string} */
+            requested_change: "continue" | "adjust_dose" | "switch" | "stop";
+        };
+        /** @description Shape of `intake_form.data` on a `hair_loss` / `initial` encounter. */
+        HairLossInitialIntake: {
+            atypical_hair_loss: boolean;
+            menstrual_irregularity_or_excess_hair: boolean;
+            current_suicidal_thoughts: boolean;
+            breast_lump_pain_or_discharge: boolean;
+            pregnancy: boolean;
+            trying_to_conceive: boolean;
+            can_become_pregnant: boolean;
+            reliable_contraception: boolean;
+            current_depression_or_unstable_mood: boolean;
+            finasteride_allergy: boolean;
+            dutasteride_allergy: boolean;
+            current_finasteride_5mg_or_dutasteride: boolean;
+            kidney_disease: boolean;
+            heart_disease: boolean;
+            high_potassium: boolean;
+            addisons_disease: boolean;
+            potassium_raising_medications: boolean;
+            stable_mood_disorder_history: boolean;
+            past_suicidal_thoughts_or_behavior: boolean;
+            arrhythmia_fainting_or_swelling: boolean;
+            low_blood_pressure_symptoms: boolean;
+            blood_pressure_medications: boolean;
+            current_sexual_symptoms: boolean;
+            fertility_plans: boolean;
+            prostate_cancer_or_raised_psa: boolean;
+            hepatitis_liver_disease: boolean;
+            recent_shedding_trigger: boolean;
+            contraception_method?: string;
+            current_medications: string[];
+            allergies: string[];
+            treatment_goals: ("slow_the_loss" | "regrow_hair" | "thicker_hair")[];
+            thinning_areas: ("hairline" | "temples" | "crown" | "part_line" | "all_over")[];
+            /** @enum {string} */
+            condition_duration: "under_3_months" | "3_to_12_months" | "1_to_5_years" | "over_5_years";
+            /** @enum {string} */
+            thinning_pace: "slow" | "steady" | "fast";
+            /** @enum {string} */
+            shedding_or_thinning: "thinning" | "shedding" | "both";
+            family_history: boolean;
+            prior_hair_treatments: string[];
+            topical_minoxidil_use: boolean;
+            finasteride_risks_attested: boolean;
+        };
+        /** @description Shape of `intake_form.data` on a `hair_loss` / `follow_up` encounter. */
+        HairLossFollowUpIntake: {
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            usage_notes?: string;
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "much_better";
+            sexual_side_effects: boolean;
+            mood_changes: boolean;
+            current_suicidal_thoughts: boolean;
+            breast_symptoms: boolean;
+            palpitations_swelling_or_dizziness: boolean;
+            trying_to_conceive: boolean;
+            can_become_pregnant: boolean;
+            reliable_contraception: boolean;
+            contraception_method?: string;
+            pregnancy: boolean;
+            current_medications?: string[];
+            allergies?: string[];
+            health_changes?: string;
+            /** @enum {string} */
+            requested_change: "continue" | "hold" | "stop";
+        };
+        /** @description Shape of `intake_form.data` on a `herpes_simplex` / `initial` encounter. */
+        HerpesSimplexInitialIntake: {
+            first_or_uncertain_episode: boolean;
+            new_or_unusual_sore: boolean;
+            kidney_disease: boolean;
+            eye_symptoms_or_sores_near_eye: boolean;
+            emergency_symptoms: boolean;
+            immunocompromised: boolean;
+            pregnancy?: boolean;
+            pregnant?: boolean;
+            breastfeeding?: boolean;
+            planning_pregnancy?: boolean;
+            acyclovir_or_valacyclovir_allergy: boolean;
+            famciclovir_or_penciclovir_allergy: boolean;
+            prior_diagnosis_unclear: boolean;
+            kidney_risk_factors: boolean;
+            breakthrough_on_suppression: boolean;
+            new_sexual_exposure_or_sti_symptoms: boolean;
+            /** @enum {string} */
+            requested_treatment: "genital_outbreak" | "genital_suppression" | "cold_sore_outbreak" | "cold_sore_suppression";
+            /** @enum {string} */
+            sore_site: "genital" | "outer_lip";
+            /** @enum {string} */
+            prior_diagnosis_method: "clinician_exam" | "swab_test" | "blood_test_only" | "none";
+            prior_diagnosis_details?: string;
+            prior_diagnosis_upload_id?: string;
+            /** @enum {string} */
+            sores_onset?: "tingling_only" | "sores_within_1_day" | "sores_over_1_day";
+            episode_description?: string;
+            outbreaks_last_12_months: number;
+            /** @enum {string} */
+            outbreak_impact: "mild" | "moderate" | "severe";
+            suppression_goals?: ("fewer_outbreaks" | "partner_protection")[];
+            antiviral_history: string[];
+            current_medications: string[];
+            allergies: string[];
+        } & (unknown & unknown & unknown & (unknown | unknown));
+        /** @description Shape of `intake_form.data` on a `herpes_simplex` / `follow_up` encounter. */
+        HerpesSimplexFollowUpIntake: {
+            kidney_disease: boolean;
+            eye_symptoms_or_sores_near_eye: boolean;
+            emergency_symptoms: boolean;
+            immunocompromised: boolean;
+            pregnancy?: boolean;
+            pregnant?: boolean;
+            breastfeeding?: boolean;
+            planning_pregnancy?: boolean;
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            regimen_taken?: string;
+            outbreaks_since_last_review: number;
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "much_better";
+            on_hand_course_used: boolean;
+            outbreak_typical?: boolean;
+            new_or_changed_symptoms: boolean;
+            side_effects?: string[];
+            current_medications?: string[];
+            allergies?: string[];
+            health_changes?: string;
+            /** @enum {string} */
+            requested_change: "continue" | "hold" | "stop";
+        } & (unknown & (unknown | unknown));
+        /** @description Shape of `intake_form.data` on a `testosterone_replacement` / `initial` encounter. */
+        TestosteroneReplacementInitialIntake: {
+            gender_affirming_therapy: boolean;
+            prostate_cancer: boolean;
+            male_breast_cancer: boolean;
+            prostate_lump: boolean;
+            clotting_disorder: boolean;
+            severe_urinary_symptoms: boolean;
+            untreated_severe_sleep_apnea: boolean;
+            heart_attack_last_6_months: boolean;
+            stroke_last_6_months: boolean;
+            uncontrolled_heart_failure: boolean;
+            serious_liver_disease: boolean;
+            severe_kidney_disease: boolean;
+            anabolic_steroid_use_last_12_months: boolean;
+            non_prescribed_testosterone_last_12_months: boolean;
+            pituitary_tumor: boolean;
+            known_high_prolactin: boolean;
+            headaches_with_vision_changes: boolean;
+            past_blood_clot: boolean;
+            planning_children_12_months: boolean;
+            children_skin_contact: boolean;
+            pregnant_partner_skin_contact: boolean;
+            cottonseed_oil_allergy: boolean;
+            benzyl_benzoate_allergy: boolean;
+            sesame_oil_allergy: boolean;
+            hcg_allergy: boolean;
+            liver_disease: boolean;
+            uncontrolled_thyroid_disease: boolean;
+            uncontrolled_adrenal_disease: boolean;
+            clomiphene_or_enclomiphene_vision_problems: boolean;
+            other_heart_disease: boolean;
+            blood_pressure_medications: boolean;
+            opioid_medications: boolean;
+            steroid_medications: boolean;
+            diabetes: boolean;
+            blood_thinner: boolean;
+            mild_urinary_symptoms: boolean;
+            current_testosterone_other_prescriber: boolean;
+            heavy_drinking_days_past_year: number;
+            high_hematocrit_history: boolean;
+            prior_infertility: boolean;
+            testicular_problems: boolean;
+            testicular_surgery: boolean;
+            mumps_history: boolean;
+            chemotherapy_history: boolean;
+            radiation_history: boolean;
+            pituitary_disease: boolean;
+            head_injury: boolean;
+            loud_snoring: boolean;
+            observed_breathing_pauses: boolean;
+            sleep_apnea_diagnosed: boolean;
+            sleep_apnea_treated: boolean;
+            prior_abnormal_psa: boolean;
+            prior_prostate_biopsy: boolean;
+            family_prostate_cancer: boolean;
+            black_or_african_american_ancestry?: boolean;
+            /** @enum {string} */
+            current_testosterone_product?: "cypionate_injection" | "enanthate_injection" | "gel" | "cream" | "pellets" | "undecanoate_capsules" | "undecanoate_injection" | "nasal_gel" | "patch" | "other";
+            current_testosterone_product_other?: string;
+            current_testosterone_dose_mg?: number;
+            current_testosterone_dose_interval_days?: number;
+            current_testosterone_prescriber?: string;
+            /** Format: date */
+            current_testosterone_last_dose_on?: string;
+            current_testosterone_photo_upload_id?: string;
+            symptoms: ("low_libido" | "erectile_dysfunction" | "fewer_morning_erections" | "fatigue" | "low_mood" | "poor_concentration" | "less_muscle_strength" | "less_body_hair" | "hot_flashes")[];
+            /** @enum {string} */
+            condition_duration: "under_3_months" | "3_to_12_months" | "1_to_5_years" | "over_5_years";
+            treatment_goals_description: string;
+            prior_testosterone_products: ("cypionate_injection" | "enanthate_injection" | "gel" | "cream" | "pellets" | "undecanoate_capsules" | "undecanoate_injection" | "nasal_gel" | "patch" | "other")[];
+            prior_testosterone_products_other?: string;
+            /** Format: date */
+            prior_testosterone_stopped_on?: string;
+            height_cm: number;
+            weight_kg: number;
+            blood_pressure_systolic: number;
+            blood_pressure_diastolic: number;
+            /** Format: date */
+            blood_pressure_measured_on: string;
+            /** @enum {string} */
+            blood_pressure_setting: "home" | "pharmacy" | "clinic";
+            current_medications: string[];
+            allergies: string[];
+        } & (unknown & unknown & unknown & unknown & unknown & unknown);
+        /** @description Shape of `intake_form.data` on a `testosterone_replacement` / `follow_up` encounter. */
+        TestosteroneReplacementFollowUpIntake: {
+            prostate_cancer: boolean;
+            male_breast_cancer: boolean;
+            prostate_lump: boolean;
+            clotting_disorder: boolean;
+            severe_urinary_symptoms: boolean;
+            untreated_severe_sleep_apnea: boolean;
+            heart_attack_last_6_months: boolean;
+            stroke_last_6_months: boolean;
+            uncontrolled_heart_failure: boolean;
+            serious_liver_disease: boolean;
+            severe_kidney_disease: boolean;
+            anabolic_steroid_use_last_12_months: boolean;
+            non_prescribed_testosterone_last_12_months: boolean;
+            pituitary_tumor: boolean;
+            known_high_prolactin: boolean;
+            headaches_with_vision_changes: boolean;
+            past_blood_clot: boolean;
+            planning_children_12_months: boolean;
+            children_skin_contact: boolean;
+            pregnant_partner_skin_contact: boolean;
+            enclomiphene_vision_changes: boolean;
+            liver_disease: boolean;
+            current_testosterone_other_prescriber: boolean;
+            blood_pressure_systolic: number;
+            blood_pressure_diastolic: number;
+            /** Format: date */
+            blood_pressure_measured_on: string;
+            /** @enum {string} */
+            blood_pressure_setting: "home" | "pharmacy" | "clinic";
+            current_medications: string[];
+            allergies: string[];
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "much_better";
+            dose_and_use: string;
+            side_effects: ("acne" | "breast_tenderness_or_swelling" | "ankle_swelling" | "mood_change" | "urinary_changes" | "snoring_or_breathing_pauses" | "injection_site_problems")[];
+            health_changes?: string;
+            /** @enum {string} */
+            requested_change: "continue" | "hold" | "stop";
+        };
+        /** @description Shape of `intake_form.data` on a `menopausal_hormone_therapy` / `initial` encounter. */
+        MenopausalHormoneTherapyInitialIntake: {
+            unexplained_vaginal_bleeding: boolean;
+            bleeding_after_12_months_without_period: boolean;
+            breast_cancer: boolean;
+            endometrial_cancer: boolean;
+            other_estrogen_sensitive_cancer: boolean;
+            past_blood_clot: boolean;
+            past_stroke: boolean;
+            past_heart_attack: boolean;
+            clotting_disorder: boolean;
+            liver_disease: boolean;
+            past_endometrial_hyperplasia: boolean;
+            estradiol_allergy: boolean;
+            severe_kidney_disease: boolean;
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            progesterone_intolerance: boolean;
+            peanut_allergy: boolean;
+            migraine_with_aura: boolean;
+            smoking: boolean;
+            new_vaginal_discharge_odor_or_itching?: boolean;
+            blood_in_urine?: boolean;
+            recurrent_urinary_infections?: boolean;
+            current_hormone_therapy_other_prescriber: boolean;
+            gallbladder_disease: boolean;
+            endometriosis: boolean;
+            lupus: boolean;
+            ovarian_cancer: boolean;
+            bleeding_after_sex: boolean;
+            heavy_or_prolonged_bleeding: boolean;
+            bleeding_between_periods: boolean;
+            hysterectomy: boolean;
+            ovaries_removed: boolean;
+            family_breast_cancer: boolean;
+            family_ovarian_cancer: boolean;
+            brca_or_high_risk_gene: boolean;
+            atypical_breast_biopsy: boolean;
+            diabetes: boolean;
+            high_cholesterol: boolean;
+            high_triglycerides: boolean;
+            thyroid_disease: boolean;
+            /** @enum {string} */
+            main_goal: "hot_flashes_night_sweats" | "vaginal_symptoms" | "both";
+            symptoms: ("hot_flashes" | "night_sweats" | "sleep_problems" | "mood_changes" | "vaginal_dryness" | "painful_sex" | "urinary_symptoms")[];
+            /** @enum {string} */
+            symptom_severity: "mild" | "moderate" | "severe";
+            /** @enum {string} */
+            condition_duration: "under_3_months" | "3_to_12_months" | "1_to_5_years" | "over_5_years";
+            /** @enum {string} */
+            cycle_pattern: "regular" | "irregular" | "no_periods";
+            /** Format: date */
+            last_menstrual_period_on?: string;
+            contraception: ("none" | "condoms" | "combined_hormonal" | "progestin_only_pill" | "iud" | "implant" | "injection" | "permanent" | "partner_vasectomy" | "other")[];
+            contraception_other?: string;
+            /** @enum {string} */
+            iud_type?: "levonorgestrel_52mg" | "levonorgestrel_other" | "copper";
+            /** Format: date */
+            iud_inserted_on?: string;
+            prior_hormone_therapy: string[];
+            prior_hormone_therapy_records_upload_id?: string;
+            /** Format: date */
+            last_mammogram_on?: string;
+            height_cm: number;
+            weight_kg: number;
+            blood_pressure_systolic: number;
+            blood_pressure_diastolic: number;
+            /** Format: date */
+            blood_pressure_measured_on: string;
+            /** @enum {string} */
+            blood_pressure_setting: "home" | "pharmacy" | "clinic";
+            current_medications: string[];
+            allergies: string[];
+        } & (unknown & unknown & unknown & unknown);
+        /** @description Shape of `intake_form.data` on a `menopausal_hormone_therapy` / `follow_up` encounter. */
+        MenopausalHormoneTherapyFollowUpIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            new_blood_clot: boolean;
+            new_stroke: boolean;
+            new_heart_attack: boolean;
+            new_clotting_disorder: boolean;
+            new_breast_cancer: boolean;
+            new_endometrial_cancer: boolean;
+            new_other_estrogen_sensitive_cancer: boolean;
+            new_liver_disease: boolean;
+            severe_kidney_disease: boolean;
+            unexpected_bleeding: boolean;
+            new_endometrial_hyperplasia: boolean;
+            new_estradiol_allergy: boolean;
+            new_breast_lump: boolean;
+            heavy_expected_bleeding: boolean;
+            new_migraine_with_aura: boolean;
+            started_combined_hormonal_contraception: boolean;
+            new_vaginal_discharge_odor_or_itching?: boolean;
+            blood_in_urine?: boolean;
+            recurrent_urinary_infections?: boolean;
+            /** @enum {string} */
+            symptom_response: "worse" | "no_change" | "some_improvement" | "much_better";
+            dose_and_use: string;
+            side_effects: ("breast_tenderness" | "bloating" | "headache" | "mood_change" | "patch_skin_irritation")[];
+            health_changes?: string;
+            /** @enum {string} */
+            requested_change: "continue" | "hold" | "stop";
+            /** Format: date */
+            last_mammogram_on?: string;
+            blood_pressure_systolic: number;
+            blood_pressure_diastolic: number;
+            /** Format: date */
+            blood_pressure_measured_on: string;
+            /** @enum {string} */
+            blood_pressure_setting: "home" | "pharmacy" | "clinic";
+            current_medications: string[];
+            allergies: string[];
+        };
+        /** @description Shape of `intake_form.data` on a `hypertension` / `initial` encounter. */
+        HypertensionInitialIntake: {
+            severe_kidney_disease: boolean;
+            three_or_more_bp_medicines: boolean;
+            resistant_hypertension: boolean;
+            unlisted_bp_medicine: boolean;
+            heart_failure: boolean;
+            coronary_artery_disease: boolean;
+            past_stroke: boolean;
+            treated_heart_rhythm_problem: boolean;
+            heart_valve_disease: boolean;
+            aortic_aneurysm: boolean;
+            peripheral_artery_disease: boolean;
+            known_secondary_hypertension: boolean;
+            low_potassium_off_diuretic: boolean;
+            organ_transplant: boolean;
+            cirrhosis_or_severe_liver_disease: boolean;
+            stimulant_drug_use: boolean;
+            emergency_symptoms_now: boolean;
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            angioedema_history: boolean;
+            sulfa_allergy: boolean;
+            lithium: boolean;
+            potassium_supplement: boolean;
+            salt_substitute: boolean;
+            potassium_sparing_medicine: boolean;
+            regular_trimethoprim: boolean;
+            smoking: boolean;
+            diabetes: boolean;
+            chronic_kidney_disease: boolean;
+            protein_in_urine: boolean;
+            sleep_apnea_diagnosed: boolean;
+            loud_snoring_with_daytime_sleepiness: boolean;
+            fainting_last_3_months: boolean;
+            dizziness_on_standing: boolean;
+            hepatitis_liver_disease: boolean;
+            gout: boolean;
+            lupus: boolean;
+            angle_closure_glaucoma: boolean;
+            regular_nsaids: boolean;
+            decongestants: boolean;
+            prescription_stimulants: boolean;
+            pde5_inhibitor: boolean;
+            simvastatin_over_20mg: boolean;
+            strong_cyp3a4_inhibitor: boolean;
+            dpp4_inhibitor: boolean;
+            mtor_inhibitor: boolean;
+            other_bp_lowering_medicine: boolean;
+            diagnosed_in_person: boolean;
+            diagnosis_year?: number;
+            on_bp_medicine: boolean;
+            /** @enum {string} */
+            bp_medicine_1?: "amlodipine" | "lisinopril" | "losartan" | "hydrochlorothiazide" | "chlorthalidone" | "losartan-hydrochlorothiazide" | "lisinopril-hydrochlorothiazide";
+            bp_medicine_1_details?: string;
+            bp_medicine_1_label_upload_id?: string;
+            /** @enum {string} */
+            bp_medicine_2?: "amlodipine" | "lisinopril" | "losartan" | "hydrochlorothiazide" | "chlorthalidone" | "losartan-hydrochlorothiazide" | "lisinopril-hydrochlorothiazide";
+            bp_medicine_2_details?: string;
+            bp_medicine_2_label_upload_id?: string;
+            /** Format: date */
+            last_bp_medicine_dose_on?: string;
+            missed_doses_per_week?: number;
+            ever_took_bp_medicine?: boolean;
+            past_bp_medicine_details?: string;
+            /** @enum {string} */
+            bp_cuff_type: "upper_arm" | "wrist" | "finger";
+            bp_cuff_model: string;
+            /** @enum {string} */
+            bp_cuff_validated: "yes" | "no" | "unsure";
+            home_bp_readings: string[];
+            high_reading_recheck?: string;
+            /** @enum {string} */
+            could_become_pregnant: "yes" | "no" | "unsure";
+            contraception?: ("none" | "condoms" | "combined_hormonal" | "progestin_only_pill" | "iud" | "implant" | "injection" | "permanent" | "partner_vasectomy" | "other")[];
+            contraception_other?: string;
+            alcohol_drinks_per_week: number;
+            current_medications: string[];
+            allergies: string[];
+        } & (unknown & unknown & unknown & unknown & unknown & unknown & unknown & unknown);
+        /** @description Shape of `intake_form.data` on a `hypertension` / `follow_up` encounter. */
+        HypertensionFollowUpIntake: {
+            severe_kidney_disease: boolean;
+            three_or_more_bp_medicines: boolean;
+            resistant_hypertension: boolean;
+            unlisted_bp_medicine: boolean;
+            heart_failure: boolean;
+            coronary_artery_disease: boolean;
+            past_stroke: boolean;
+            treated_heart_rhythm_problem: boolean;
+            heart_valve_disease: boolean;
+            aortic_aneurysm: boolean;
+            peripheral_artery_disease: boolean;
+            known_secondary_hypertension: boolean;
+            low_potassium_off_diuretic: boolean;
+            organ_transplant: boolean;
+            cirrhosis_or_severe_liver_disease: boolean;
+            stimulant_drug_use: boolean;
+            emergency_symptoms_now: boolean;
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            angioedema_history: boolean;
+            chronic_kidney_disease: boolean;
+            protein_in_urine: boolean;
+            on_bp_medicine: boolean;
+            /** Format: date */
+            last_bp_medicine_dose_on?: string;
+            missed_doses_per_week?: number;
+            /** @enum {string} */
+            bp_cuff_type: "upper_arm" | "wrist" | "finger";
+            home_bp_readings: string[];
+            high_reading_recheck?: string;
+            side_effects: ("dizziness" | "fainting" | "dry_cough" | "ankle_swelling" | "muscle_cramps" | "muscle_weakness" | "gout_flare" | "sudden_eye_pain_or_blurred_vision")[];
+            /** @enum {string} */
+            could_become_pregnant: "yes" | "no" | "unsure";
+            contraception?: ("none" | "condoms" | "combined_hormonal" | "progestin_only_pill" | "iud" | "implant" | "injection" | "permanent" | "partner_vasectomy" | "other")[];
+            contraception_other?: string;
+            current_medications: string[];
+            allergies: string[];
+            /** @enum {string} */
+            requested_change: "continue" | "hold" | "stop";
+        } & (unknown & unknown & unknown);
+        /** @description Shape of `intake_form.data` on a `dermatophyte_infection` / `initial` encounter. */
+        DermatophyteInfectionInitialIntake: {
+            fever: boolean;
+            rapidly_spreading_redness: boolean;
+            marked_tenderness: boolean;
+            rash_drainage: boolean;
+            deep_painful_lumps: boolean;
+            boggy_scalp_patch: boolean;
+            foot_ulcer: boolean;
+            eye_pain: boolean;
+            vision_change: boolean;
+            genital_sores: boolean;
+            expanding_rash_after_tick_bite: boolean;
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            severe_kidney_disease: boolean;
+            ketoconazole_allergy: boolean;
+            clotrimazole_allergy: boolean;
+            extensive_rash: boolean;
+            deeply_inflamed_rash: boolean;
+            spread_after_sexual_contact: boolean;
+            failed_prior_course: boolean;
+            hard_to_treat_ringworm_exposure: boolean;
+            steroid_cream_used: boolean;
+            genital_area_rash: boolean;
+            long_lasting_rash: boolean;
+            recurring_rash: boolean;
+            other_unexplained_rash: boolean;
+            systemic_steroids: boolean;
+            systemic_steroids_reason?: string;
+            systemic_steroids_duration_days?: number;
+            systemic_steroids_medication?: string;
+            systemic_steroids_dose?: string;
+            excluded_areas: ("scalp" | "beard" | "nails" | "face" | "near_eye")[];
+            /** @enum {string} */
+            diabetes: "none" | "controlled" | "not_controlled";
+            foot_wound: boolean;
+            /** @enum {string} */
+            immune_compromise: "none" | "mild" | "hiv_cd4_200_or_higher" | "substantial";
+            affected_areas: ("body" | "groin" | "between_toes" | "soles_and_sides")[];
+            patch_count: number;
+            largest_patch_cm: number;
+            rash_symptoms: ("scaling" | "itch" | "pain" | "spreading")[];
+            /** @enum {string} */
+            condition_duration: "under_3_months" | "3_to_12_months" | "1_to_5_years" | "over_5_years";
+            prior_products: string[];
+            exposures: ("household" | "pet" | "gym" | "contact_sport" | "sexual_skin_contact")[];
+            associated_findings: ("hair_loss" | "nail_changes" | "foot_cracks" | "groin_or_genital_symptoms")[];
+            current_medications: string[];
+            allergies: string[];
+            body_overview_photo_upload_id?: string;
+            body_close_up_photo_upload_id?: string;
+            groin_overview_photo_upload_id?: string;
+            groin_close_up_photo_upload_id?: string;
+            between_toes_overview_photo_upload_id?: string;
+            between_toes_close_up_photo_upload_id?: string;
+            soles_and_sides_overview_photo_upload_id?: string;
+            soles_and_sides_close_up_photo_upload_id?: string;
+        } & (unknown & unknown & unknown & unknown & unknown & unknown);
+        /** @description Shape of `intake_form.data` on a `dermatophyte_infection` / `follow_up` encounter. */
+        DermatophyteInfectionFollowUpIntake: {
+            fever: boolean;
+            rapidly_spreading_redness: boolean;
+            marked_tenderness: boolean;
+            rash_drainage: boolean;
+            deep_painful_lumps: boolean;
+            boggy_scalp_patch: boolean;
+            foot_ulcer: boolean;
+            eye_pain: boolean;
+            vision_change: boolean;
+            genital_sores: boolean;
+            expanding_rash_after_tick_bite: boolean;
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            severe_kidney_disease: boolean;
+            affected_areas: ("body" | "groin" | "between_toes" | "soles_and_sides")[];
+            regimen_taken: string;
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            supply_ran_out: boolean;
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "clear";
+            rash_spreading: boolean;
+            rash_came_back: boolean;
+            side_effects: string[];
+            steroid_cream_used: boolean;
+            current_medications: string[];
+            allergies: string[];
+            health_changes?: string;
+            body_overview_photo_upload_id?: string;
+            body_close_up_photo_upload_id?: string;
+            groin_overview_photo_upload_id?: string;
+            groin_close_up_photo_upload_id?: string;
+            between_toes_overview_photo_upload_id?: string;
+            between_toes_close_up_photo_upload_id?: string;
+            soles_and_sides_overview_photo_upload_id?: string;
+            soles_and_sides_close_up_photo_upload_id?: string;
+        } & (unknown & unknown & unknown & unknown);
+        /** @description Shape of `intake_form.data` on a `vaginitis` / `initial` encounter. */
+        VaginitisInitialIntake: {
+            pelvic_or_abdominal_pain: boolean;
+            fever: boolean;
+            chills: boolean;
+            abnormal_bleeding: boolean;
+            bleeding_after_sex: boolean;
+            genital_sores: boolean;
+            significant_urinary_symptoms: boolean;
+            blood_in_urine: boolean;
+            flank_pain: boolean;
+            severe_swelling: boolean;
+            rapidly_worsening_symptoms: boolean;
+            severe_pain: boolean;
+            fainting: boolean;
+            untested_recurrent_symptoms: boolean;
+            sti_exposure: boolean;
+            partner_symptoms: boolean;
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            severe_kidney_disease: boolean;
+            nitroimidazole_allergy: boolean;
+            disulfiram_last_2_weeks: boolean;
+            cockayne_syndrome: boolean;
+            clindamycin_or_lincomycin_allergy: boolean;
+            c_difficile_history: boolean;
+            ibd_diagnosis: boolean;
+            antibiotic_associated_colitis: boolean;
+            fluconazole_allergy: boolean;
+            qt_prolonging_drug: boolean;
+            severe_yeast_symptoms: boolean;
+            yeast_returned_within_2_months: boolean;
+            failed_otc_yeast_treatment: boolean;
+            new_partner: boolean;
+            antimicrobial_last_90_days: boolean;
+            retained_tampon_possible: boolean;
+            warfarin: boolean;
+            lithium: boolean;
+            seizure_medication: boolean;
+            busulfan: boolean;
+            sulfonylurea: boolean;
+            hepatitis_liver_disease: boolean;
+            neurologic_disease: boolean;
+            other_azole_allergy: boolean;
+            /** @enum {string} */
+            odor: "none" | "fishy" | "foul";
+            /** @enum {string} */
+            discharge: "none" | "thin_gray_or_white" | "thick_clumpy" | "yellow_green_or_frothy" | "other";
+            discharge_other?: string;
+            /** @enum {string} */
+            diabetes: "none" | "controlled" | "not_controlled";
+            /** @enum {string} */
+            immune_compromise: "none" | "mild" | "substantial";
+            confirmed_bv_episodes_12_months: number;
+            yeast_episodes_12_months: number;
+            vulvovaginal_symptoms: ("itching" | "burning" | "redness" | "swelling")[];
+            symptom_duration_days: number;
+            ph_result?: number;
+            irritant_products: boolean;
+            latex_barrier_use: boolean;
+            prior_diagnosis_details?: string;
+            /** Format: date */
+            most_recent_test_on?: string;
+            prior_products: string[];
+            current_medications: string[];
+            allergies: string[];
+        } & unknown;
+        /** @description Shape of `intake_form.data` on a `vaginitis` / `follow_up` encounter. */
+        VaginitisFollowUpIntake: {
+            pelvic_or_abdominal_pain: boolean;
+            fever: boolean;
+            chills: boolean;
+            abnormal_bleeding: boolean;
+            bleeding_after_sex: boolean;
+            genital_sores: boolean;
+            significant_urinary_symptoms: boolean;
+            blood_in_urine: boolean;
+            flank_pain: boolean;
+            severe_swelling: boolean;
+            rapidly_worsening_symptoms: boolean;
+            severe_pain: boolean;
+            fainting: boolean;
+            sti_exposure: boolean;
+            partner_symptoms: boolean;
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            severe_kidney_disease: boolean;
+            /** @enum {string} */
+            odor: "none" | "fishy" | "foul";
+            /** @enum {string} */
+            discharge: "none" | "thin_gray_or_white" | "thick_clumpy" | "yellow_green_or_frothy" | "other";
+            discharge_other?: string;
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "clear";
+            days_since_starting: number;
+            symptoms_came_back: boolean;
+            /** Format: date */
+            symptoms_returned_on?: string;
+            side_effects: string[];
+            new_partner: boolean;
+            current_medications: string[];
+            allergies: string[];
+            health_changes?: string;
+        } & (unknown & unknown);
+        /** @description Shape of `intake_form.data` on a `bv_partner_treatment` / `initial` encounter. */
+        BvPartnerTreatmentInitialIntake: {
+            partner_treated_for_bv: boolean;
+            ongoing_monogamous_relationship: boolean;
+            genital_sores: boolean;
+            genital_rash?: boolean;
+            genital_discharge: boolean;
+            urinary_symptoms: boolean;
+            back_pain?: boolean;
+            flank_pain?: boolean;
+            fever?: boolean;
+            chills?: boolean;
+            pelvic_or_abdominal_pain?: boolean;
+            testicular_pain?: boolean;
+            pregnant?: boolean;
+            breastfeeding?: boolean;
+            planning_pregnancy?: boolean;
+            severe_kidney_disease?: boolean;
+            nitroimidazole_allergy: boolean;
+            disulfiram_last_2_weeks: boolean;
+            cockayne_syndrome: boolean;
+            clindamycin_or_lincomycin_allergy: boolean;
+            c_difficile_history: boolean;
+            ibd_diagnosis: boolean;
+            antibiotic_associated_colitis: boolean;
+            warfarin: boolean;
+            lithium: boolean;
+            seizure_medication: boolean;
+            busulfan?: boolean;
+            hepatitis_liver_disease?: boolean;
+            neurologic_disease?: boolean;
+            rash_elsewhere?: boolean;
+            heavy_drinking_days_past_year: number;
+            current_medications: string[];
+            allergies: string[];
+        };
+        /** @description Shape of `intake_form.data` on a `bv_partner_treatment` / `follow_up` encounter. */
+        BvPartnerTreatmentFollowUpIntake: {
+            genital_sores: boolean;
+            genital_rash?: boolean;
+            genital_discharge: boolean;
+            urinary_symptoms: boolean;
+            back_pain?: boolean;
+            flank_pain?: boolean;
+            fever?: boolean;
+            chills?: boolean;
+            pelvic_or_abdominal_pain?: boolean;
+            testicular_pain?: boolean;
+            pregnant?: boolean;
+            breastfeeding?: boolean;
+            planning_pregnancy?: boolean;
+            severe_kidney_disease?: boolean;
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            side_effects: string[];
+            current_medications: string[];
+            allergies: string[];
+        };
+        /** @description Shape of `intake_form.data` on a `urinary_tract_infection` / `initial` encounter. */
+        UrinaryTractInfectionInitialIntake: {
+            altered_urinary_anatomy: boolean;
+            fever: boolean;
+            chills: boolean;
+            flank_pain: boolean;
+            vomiting: boolean;
+            unable_to_keep_fluids_down: boolean;
+            confusion: boolean;
+            fainting: boolean;
+            severely_ill: boolean;
+            urinary_catheter: boolean;
+            urinary_blockage: boolean;
+            unable_to_urinate: boolean;
+            urologic_surgery: boolean;
+            recent_urinary_procedure: boolean;
+            heavy_blood_in_urine: boolean;
+            blood_clots_in_urine: boolean;
+            weakened_immune_system: boolean;
+            unable_to_take_oral_medicine: boolean;
+            severe_kidney_disease: boolean;
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            nitrofurantoin_allergy: boolean;
+            nitrofurantoin_organ_reaction: boolean;
+            sulfa_allergy: boolean;
+            trimethoprim_allergy: boolean;
+            dofetilide: boolean;
+            methotrexate: boolean;
+            potassium_raising_medicine: boolean;
+            drug_induced_low_platelets: boolean;
+            folate_deficiency_anemia: boolean;
+            hepatitis_liver_disease: boolean;
+            fosfomycin_allergy: boolean;
+            cephalosporin_allergy: boolean;
+            severe_penicillin_reaction: boolean;
+            failed_recent_uti_course: boolean;
+            antimicrobial_last_90_days: boolean;
+            resistant_infection_history: boolean;
+            vaginal_discharge: boolean;
+            vaginal_itching: boolean;
+            genital_sores: boolean;
+            new_partner: boolean;
+            sti_exposure: boolean;
+            blood_in_urine: boolean;
+            menopause: boolean;
+            g6pd_deficiency: boolean;
+            warfarin: boolean;
+            unclear_allergy: boolean;
+            systemic_steroids: boolean;
+            /** @enum {string} */
+            pelvic_pain: "none" | "mild" | "significant";
+            systemic_steroid_details?: string;
+            temperature_c?: number;
+            bladder_symptoms: ("painful_urination" | "frequency" | "urgency" | "lower_abdominal_pain")[];
+            /** Format: date */
+            symptoms_started_on: string;
+            nausea: boolean;
+            utis_last_6_months: number;
+            utis_last_12_months: number;
+            prior_urine_culture_results?: string;
+            kidney_disease: boolean;
+            diabetes: boolean;
+            hba1c_percent?: number;
+            /** Format: date */
+            hba1c_measured_on?: string;
+            current_medications: string[];
+            allergies: string[];
+        } & (unknown & unknown & unknown);
+        /** @description Shape of `intake_form.data` on a `urinary_tract_infection` / `follow_up` encounter. */
+        UrinaryTractInfectionFollowUpIntake: {
+            fever: boolean;
+            chills: boolean;
+            flank_pain: boolean;
+            vomiting: boolean;
+            unable_to_keep_fluids_down: boolean;
+            confusion: boolean;
+            fainting: boolean;
+            severely_ill: boolean;
+            heavy_blood_in_urine: boolean;
+            blood_clots_in_urine: boolean;
+            unable_to_urinate: boolean;
+            severe_kidney_disease: boolean;
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            /** @enum {string} */
+            pelvic_pain: "none" | "mild" | "significant";
+            temperature_c?: number;
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "clear";
+            days_since_starting: number;
+            side_effects: string[];
+            urine_culture_result?: string;
+            current_medications: string[];
+            allergies: string[];
+            health_changes?: string;
+        };
+        /** @description Shape of `intake_form.data` on a `nad_plus` / `initial` encounter. */
+        NadPlusInitialIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            hypersensitivity: boolean;
+            active_malignancy: boolean;
+            cancer_history: boolean;
+            kidney_disease: boolean;
+            unmanaged_mental_illness: boolean;
+            on_chemotherapy: boolean;
+            cellular_metabolism_medications: boolean;
+            daily_steroid_use: boolean;
+            can_self_administer: boolean;
+            nephrologist_approval?: boolean;
+            treatment_goals: ("brain_fog" | "anti_aging" | "post_workout_recovery" | "age_related_fatigue" | "persistent_fatigue" | "preventive_optimization")[];
+            baseline_symptoms?: string;
+            current_medications?: string[];
+            allergies?: string[];
+        };
+        /** @description Shape of `intake_form.data` on a `nad_plus` / `follow_up` encounter. */
+        NadPlusFollowUpIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            current_medications?: string[];
+            allergies?: string[];
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "much_better";
+            /** @enum {string} */
+            requested_change: "continue" | "hold" | "stop";
+            side_effects?: string[];
+            health_changes?: string;
+        };
+        /** @description Shape of `intake_form.data` on a `glutathione` / `initial` encounter. */
+        GlutathioneInitialIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            hypersensitivity: boolean;
+            sulfhydryl_or_sulfur_allergy: boolean;
+            active_malignancy: boolean;
+            on_chemotherapy: boolean;
+            cancer_treatment_last_3_years: boolean;
+            unmanaged_mental_illness: boolean;
+            asthma: boolean;
+            daily_steroid_use: boolean;
+            can_self_administer: boolean;
+            oncologist_approval?: boolean;
+            treatment_goals: ("oxidative_imbalance" | "aging_skin" | "low_energy_fatigue" | "poor_recovery" | "glutathione_deficiency" | "antioxidant_support")[];
+            baseline_symptoms?: string;
+            current_medications?: string[];
+            allergies?: string[];
+        };
+        /** @description Shape of `intake_form.data` on a `glutathione` / `follow_up` encounter. */
+        GlutathioneFollowUpIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            current_medications?: string[];
+            allergies?: string[];
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "much_better";
+            /** @enum {string} */
+            requested_change: "continue" | "hold" | "stop";
+            side_effects?: string[];
+            health_changes?: string;
+        };
+        /** @description Shape of `intake_form.data` on a `sermorelin` / `initial` encounter. */
+        SermorelinInitialIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            hypersensitivity: boolean;
+            active_malignancy: boolean;
+            cancer_history: boolean;
+            unmanaged_mental_illness: boolean;
+            hypothyroidism: boolean;
+            diabetes: boolean;
+            daily_steroid_use: boolean;
+            can_self_administer: boolean;
+            interacting_medications: ("clonidine_or_levodopa" | "somatostatin_analogue" | "glucocorticoid" | "cox_inhibitor" | "insulin" | "thyroid_medication")[];
+            treatment_goals: ("weight_maintenance" | "muscle_development" | "body_composition" | "healthy_aging")[];
+            height_cm: number;
+            weight_kg: number;
+            baseline_symptoms?: string;
+            current_medications?: string[];
+            allergies?: string[];
+        };
+        /** @description Shape of `intake_form.data` on a `sermorelin` / `follow_up` encounter. */
+        SermorelinFollowUpIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            current_medications?: string[];
+            allergies?: string[];
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "much_better";
+            /** @enum {string} */
+            requested_change: "continue" | "hold" | "stop";
+            side_effects?: string[];
+            health_changes?: string;
+            weight_kg: number;
+        };
+        /** @description Shape of `intake_form.data` on a `oxytocin` / `initial` encounter. */
+        OxytocinInitialIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            hypersensitivity: boolean;
+            active_malignancy: boolean;
+            cancer_treatment_last_3_years: boolean;
+            unmanaged_mental_illness: boolean;
+            suicidal_ideation_or_recent_attempt: boolean;
+            active_psychosis_or_mania: boolean;
+            severe_or_uncontrolled_depression_or_anxiety: boolean;
+            substance_use_disorder: boolean;
+            recent_psychiatric_hospitalization: boolean;
+            uncontrolled_cardiovascular_disease: boolean;
+            uncontrolled_seizure_disorder: boolean;
+            severe_nasal_pathology: boolean;
+            uncontrolled_illness_needing_specialist: boolean;
+            bipolar_or_mania_history: boolean;
+            severe_ptsd_or_emotional_dysregulation: boolean;
+            cognitive_impairment: boolean;
+            recent_nasal_surgery_or_intranasal_substance_use: boolean;
+            daily_steroid_use: boolean;
+            recent_wish_to_be_dead: boolean;
+            recent_better_off_dead_thoughts: boolean;
+            suicide_attempt_over_a_year_ago: boolean;
+            /** @constant */
+            off_label_understanding_attested: true;
+            oncologist_approval?: boolean;
+            oncologist_approval_upload_id?: string;
+            sleep_disorders: ("obstructive_sleep_apnea" | "narcolepsy" | "restless_legs" | "circadian_rhythm_disorder")[];
+            treatment_goals: ("stress_related_hyperarousal" | "difficulty_relaxing" | "trouble_falling_asleep" | "trouble_staying_asleep")[];
+            sleep_history: string;
+            psychiatric_history: string;
+            nasal_sinus_history?: string;
+            current_medications?: string[];
+            allergies?: string[];
+        };
+        /** @description Shape of `intake_form.data` on a `oxytocin` / `follow_up` encounter. */
+        OxytocinFollowUpIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            current_medications?: string[];
+            allergies?: string[];
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "much_better";
+            /** @enum {string} */
+            requested_change: "continue" | "hold" | "stop";
+            suicidal_ideation_or_recent_attempt: boolean;
+            recent_wish_to_be_dead: boolean;
+            recent_better_off_dead_thoughts: boolean;
+            suicide_attempt_over_a_year_ago: boolean;
+            serious_symptoms: ("allergic_reaction" | "mood_destabilization" | "suicidal_thoughts" | "mania_or_hypomania" | "psychotic_symptoms" | "psychiatric_deterioration")[];
+            sleep_update: string;
+            side_effects?: string[];
+            health_changes?: string;
+        };
+        /** @description Shape of `intake_form.data` on a `vitamin_b12` / `initial` encounter. */
+        VitaminB12InitialIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            hypersensitivity: boolean;
+            bariatric_surgery: boolean;
+            bowel_resection_or_short_gut: boolean;
+            b12_deficiency_history: boolean;
+            leber_hereditary_optic_neuropathy: boolean;
+            kidney_disease: boolean;
+            hepatitis_liver_disease: boolean;
+            polycythemia_vera: boolean;
+            hypokalemia: boolean;
+            active_malignancy: boolean;
+            cancer_treatment_last_3_years: boolean;
+            unmanaged_mental_illness: boolean;
+            daily_steroid_use: boolean;
+            can_self_administer: boolean;
+            mic_ingredient_allergy?: boolean;
+            homocystinuria?: boolean;
+            schizophrenia?: boolean;
+            trimethylaminuria?: boolean;
+            oncologist_approval?: boolean;
+            oncologist_approval_upload_id?: string;
+            treatment_goals: ("fatigue" | "brain_fog" | "other")[];
+            /** @enum {string} */
+            condition_duration: "under_3_months" | "3_to_12_months" | "1_to_5_years" | "over_5_years";
+            baseline_symptoms?: string;
+            current_medications: string[];
+            allergies: string[];
+        } & unknown;
+        /** @description Shape of `intake_form.data` on a `vitamin_b12` / `follow_up` encounter. */
+        VitaminB12FollowUpIntake: {
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            current_medications?: string[];
+            allergies?: string[];
+            /** @enum {string} */
+            adherence: "on_schedule" | "missed_doses" | "stopped" | "never_started";
+            /** @enum {string} */
+            treatment_response: "worse" | "no_change" | "some_improvement" | "much_better";
+            /** @enum {string} */
+            requested_change: "continue" | "hold" | "stop";
+            side_effects?: string[];
+            health_changes?: string;
+        };
+        /** @description Shape of `intake_form.data` on a `sync_visit` / `initial` encounter. */
+        SyncVisitInitialIntake: {
+            visit_reason: string;
+            /** @enum {string} */
+            visit_kind: "new_concern" | "second_opinion" | "state_required" | "other";
+            /** @enum {string} */
+            symptom_duration: "none" | "under_24_hours" | "1_to_3_days" | "4_to_7_days" | "1_to_4_weeks" | "1_to_3_months" | "over_3_months";
+            emergency_symptoms_now: boolean;
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            current_medications: string[];
+            allergies: string[];
+        };
+        /** @description Shape of `intake_form.data` on a `sync_visit` / `follow_up` encounter. */
+        SyncVisitFollowUpIntake: {
+            visit_reason: string;
+            emergency_symptoms_now: boolean;
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            current_medications: string[];
+            allergies: string[];
+        };
+        /** @description Shape of `intake_form.data` on a `clinical_consult` / `initial` encounter. */
+        ClinicalConsultInitialIntake: {
+            reason: string;
+            /** @enum {string} */
+            question_kind: "next_step" | "which_treatment" | "explain_result" | "other";
+            question_text?: string;
+            /** @enum {string} */
+            symptom_duration: "none" | "under_24_hours" | "1_to_3_days" | "4_to_7_days" | "1_to_4_weeks" | "1_to_3_months" | "over_3_months";
+            onset?: string;
+            severity?: number;
+            other_symptoms?: string;
+            tried?: string;
+            red_flags_now: ("chest_pain" | "trouble_breathing" | "stroke_signs" | "sudden_severe_headache" | "uncontrolled_bleeding" | "throat_swelling" | "fainted_or_confused" | "fever_with_stiff_neck_or_rash" | "sudden_severe_abdominal_pain" | "current_suicidal_thoughts" | "thoughts_of_harming_others")[];
+            conditions: string[];
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            current_medications: string[];
+            allergies: string[];
+            other_concerns?: string[];
+            agent_summary: string;
+            suggested_protocols?: string[];
+            conversation_transcript: string;
+            photo_1_upload_id?: string;
+            photo_2_upload_id?: string;
+            document_upload_id?: string;
+        };
+        /** @description Shape of `intake_form.data` on a `clinical_consult` / `follow_up` encounter. */
+        ClinicalConsultFollowUpIntake: {
+            reason: string;
+            /** @enum {string} */
+            question_kind: "next_step" | "which_treatment" | "explain_result" | "other";
+            question_text?: string;
+            /** @enum {string} */
+            symptom_duration: "none" | "under_24_hours" | "1_to_3_days" | "4_to_7_days" | "1_to_4_weeks" | "1_to_3_months" | "over_3_months";
+            onset?: string;
+            severity?: number;
+            other_symptoms?: string;
+            tried?: string;
+            red_flags_now: ("chest_pain" | "trouble_breathing" | "stroke_signs" | "sudden_severe_headache" | "uncontrolled_bleeding" | "throat_swelling" | "fainted_or_confused" | "fever_with_stiff_neck_or_rash" | "sudden_severe_abdominal_pain" | "current_suicidal_thoughts" | "thoughts_of_harming_others")[];
+            conditions: string[];
+            pregnant: boolean;
+            breastfeeding: boolean;
+            planning_pregnancy: boolean;
+            current_medications: string[];
+            allergies: string[];
+            other_concerns?: string[];
+            agent_summary: string;
+            suggested_protocols?: string[];
+            conversation_transcript: string;
+            photo_1_upload_id?: string;
+            photo_2_upload_id?: string;
+            document_upload_id?: string;
         };
     };
     responses: {
+        /** @description The request body is not valid JSON. Nothing was created or changed. Check that the body parses as JSON (quoted keys and strings, no trailing commas, no placeholders left in) and send it again. */
+        InvalidJson: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/json": components["schemas"]["ErrorResponse"];
+            };
+        };
         /** @description Missing, invalid, or expired access token. */
         Unauthorized: {
             headers: {
@@ -5144,19 +9057,12 @@ export interface components {
                 "application/json": components["schemas"]["ErrorResponse"];
             };
         };
-        /** @description Rate limit exceeded. Honor the `Retry-After` header before retrying. */
+        /** @description Too many requests. A limit on requests from one address answers this before the request reaches Lithos, with no JSON body and no `Retry-After` header: wait 60 seconds before retrying. */
         TooManyRequests: {
             headers: {
-                /**
-                 * @description Seconds to wait before retrying.
-                 * @example 30
-                 */
-                "Retry-After"?: number;
                 [name: string]: unknown;
             };
-            content: {
-                "application/json": components["schemas"]["ErrorResponse"];
-            };
+            content?: never;
         };
         /** @description The request is not a client-credentials grant. */
         TokenBadRequest: {
@@ -5177,81 +9083,29 @@ export interface components {
             };
         };
     };
-    parameters: never;
+    parameters: {
+        /**
+         * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+         * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+         */
+        "X-Lithos-Signature": string;
+        /**
+         * @description Sent on every delivery. The event ID, the same as `id` in the body.
+         * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+         */
+        "X-Lithos-Event-Id": string;
+        /**
+         * @description Sent on every delivery. The event type, the same as `type` in the body.
+         * @example encounter.completed
+         */
+        "X-Lithos-Event-Type": string;
+    };
     requestBodies: never;
     headers: never;
     pathItems: never;
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    resolveAppointmentJoin: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AppointmentJoinRequest"];
-            };
-        };
-        responses: {
-            /** @description The visit and the partner identity to render it with */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    /**
-                     * @example {
-                     *       "appointment": {
-                     *         "id": "appt_test_00000000000000000000000001",
-                     *         "status": "scheduled",
-                     *         "canceled_by": null,
-                     *         "reason": null,
-                     *         "scheduled_at": "2026-05-04T15:00:00Z",
-                     *         "previous_scheduled_at": null,
-                     *         "duration_minutes": 15,
-                     *         "patient_no_show": null,
-                     *         "patient_join": {
-                     *           "status": "joinable",
-                     *           "opens_at": "2026-05-04T14:50:00Z",
-                     *           "closes_at": "2026-05-04T15:10:00Z",
-                     *           "url": "https://join.example.com/j/jt_test",
-                     *           "room_url": "https://lithoshealth.whereby.com/visit-abc",
-                     *           "room_external_id": "265d778f-e42c-454b-b073-9af00606dd70",
-                     *           "clinician_present": false,
-                     *           "waiting_since": null
-                     *         },
-                     *         "clinician": {
-                     *           "first_name": "Maya",
-                     *           "last_name": "Patel",
-                     *           "profile_picture_url": null
-                     *         },
-                     *         "clinician_changed_at": null,
-                     *         "patient": {
-                     *           "display_name": "Avery Chen",
-                     *           "time_zone": "America/Los_Angeles"
-                     *         }
-                     *       },
-                     *       "organization": {
-                     *         "id": "org_test_00000000000000000000000001",
-                     *         "display_name": "Acme Health",
-                     *         "support_phone": "+14155550143",
-                     *         "support_email": "help@acmehealth.example",
-                     *         "logo_url": "https://acmehealth.example/logo.svg",
-                     *         "brand_color": "#1f3a5f",
-                     *         "accent_color": "#f2b441"
-                     *       }
-                     *     }
-                     */
-                    "application/json": components["schemas"]["AppointmentJoinResponse"];
-                };
-            };
-            404: components["responses"]["NotFound"];
-        };
-    };
     listAppointmentRescheduleSlots: {
         parameters: {
             query: {
@@ -5594,7 +9448,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
-            /** @description The visit is in progress or has ended (`appointment.not_scheduled`), or it is too close to the start time to reschedule (`appointment.cancellation_window_closed`) */
+            /** @description The visit is in progress or has ended (`appointment.not_scheduled`), it has started (`appointment.already_started`), or it is too close to the start time to reschedule (`appointment.cancellation_window_closed`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5674,6 +9528,7 @@ export interface operations {
                      *       "rescheduled_to_id": null,
                      *       "created_at": "2026-04-30T10:15:00Z",
                      *       "updated_at": "2026-04-30T15:30:00Z",
+                     *       "started_at": null,
                      *       "completed_at": null,
                      *       "patient_no_show_at": null,
                      *       "clinician_no_show_at": null,
@@ -5733,6 +9588,7 @@ export interface operations {
                      *           "rescheduled_to_id": null,
                      *           "created_at": "2026-04-30T10:15:00Z",
                      *           "updated_at": "2026-04-30T15:30:00Z",
+                     *           "started_at": null,
                      *           "completed_at": null,
                      *           "patient_no_show_at": null,
                      *           "clinician_no_show_at": null,
@@ -5763,6 +9619,7 @@ export interface operations {
                      *           "rescheduled_to_id": null,
                      *           "created_at": "2026-04-30T10:15:00Z",
                      *           "updated_at": "2026-04-30T15:30:00Z",
+                     *           "started_at": null,
                      *           "completed_at": null,
                      *           "patient_no_show_at": "2026-04-30T10:15:00Z",
                      *           "clinician_no_show_at": null,
@@ -5829,6 +9686,7 @@ export interface operations {
                      *       "rescheduled_to_id": null,
                      *       "created_at": "2026-04-30T10:15:00Z",
                      *       "updated_at": "2026-04-30T15:30:00Z",
+                     *       "started_at": null,
                      *       "completed_at": null,
                      *       "patient_no_show_at": null,
                      *       "clinician_no_show_at": null,
@@ -5852,6 +9710,7 @@ export interface operations {
                     "application/json": components["schemas"]["Appointment"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             /** @description The encounter already has a scheduled appointment, the hold is no longer active, or the Idempotency-Key was already used for a different request */
@@ -5911,6 +9770,7 @@ export interface operations {
                      *       "rescheduled_to_id": null,
                      *       "created_at": "2026-04-30T10:15:00Z",
                      *       "updated_at": "2026-04-30T15:30:00Z",
+                     *       "started_at": null,
                      *       "completed_at": null,
                      *       "patient_no_show_at": null,
                      *       "clinician_no_show_at": null,
@@ -5934,9 +9794,10 @@ export interface operations {
                     "application/json": components["schemas"]["Appointment"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
-            /** @description The visit is no longer scheduled, it starts too soon to be moved, the hold is no longer active, or the Idempotency-Key was already spent on a different request */
+            /** @description The visit is no longer scheduled (`appointment.not_scheduled`), it has started (`appointment.already_started`), it starts too soon to be moved (`appointment.cancellation_window_closed`), the hold is no longer active, or the Idempotency-Key was already spent on a different request */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -5959,7 +9820,10 @@ export interface operations {
     cancelAppointment: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional. A key you generate for this request (a UUID works), up to 255 characters. Send the same key and body again and you get the same status and the same resource back, as it is now, with nothing created twice. The same key with a different body returns `409 idempotency_key.reused`. Keys are per organization and are kept for 30 days. See the Retrying requests guide. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description Lithos appointment ID. */
                 appointment_id: string;
@@ -5990,6 +9854,7 @@ export interface operations {
                      *       "rescheduled_to_id": null,
                      *       "created_at": "2026-04-30T10:15:00Z",
                      *       "updated_at": "2026-04-30T15:30:00Z",
+                     *       "started_at": null,
                      *       "completed_at": null,
                      *       "patient_no_show_at": null,
                      *       "clinician_no_show_at": null,
@@ -6013,9 +9878,10 @@ export interface operations {
                     "application/json": components["schemas"]["Appointment"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
-            /** @description The visit is in progress or has ended (`appointment.not_scheduled`), or it is too close to the start time to cancel (`appointment.cancellation_window_closed`) */
+            /** @description The visit is canceled, in progress or has ended (`appointment.not_scheduled`), it has started (`appointment.already_started`), it is too close to the start time to cancel (`appointment.cancellation_window_closed`), or the Idempotency-Key was already used for a different request (`idempotency_key.reused`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -6066,10 +9932,12 @@ export interface operations {
                      *           "id": "cpl_test_00000000000000000000000001",
                      *           "patient_id": "pat_test_00000000000000000000000001",
                      *           "category": "weight_management",
+                     *           "protocol": "weight_management",
                      *           "status": "pending_review",
                      *           "clinician_notes": null,
                      *           "created_at": "2026-04-30T10:15:00Z",
                      *           "updated_at": "2026-04-30T15:30:00Z",
+                     *           "pending_review_at": null,
                      *           "active_at": null,
                      *           "ineligible_at": null,
                      *           "clinician": null,
@@ -6079,10 +9947,12 @@ export interface operations {
                      *           "id": "cpl_test_00000000000000000000000002",
                      *           "patient_id": "pat_test_00000000000000000000000001",
                      *           "category": "weight_management",
+                     *           "protocol": "weight_management",
                      *           "status": "pending_review",
                      *           "clinician_notes": null,
                      *           "created_at": "2026-04-30T10:15:00Z",
                      *           "updated_at": "2026-04-30T15:30:00Z",
+                     *           "pending_review_at": null,
                      *           "active_at": null,
                      *           "ineligible_at": null,
                      *           "clinician": null,
@@ -6137,10 +10007,12 @@ export interface operations {
                      *       "id": "cpl_test_00000000000000000000000001",
                      *       "patient_id": "pat_test_00000000000000000000000001",
                      *       "category": "weight_management",
+                     *       "protocol": "weight_management",
                      *       "status": "pending_review",
                      *       "clinician_notes": null,
                      *       "created_at": "2026-04-30T10:15:00Z",
                      *       "updated_at": "2026-04-30T15:30:00Z",
+                     *       "pending_review_at": null,
                      *       "active_at": null,
                      *       "ineligible_at": null,
                      *       "clinician": null,
@@ -6150,6 +10022,7 @@ export interface operations {
                     "application/json": components["schemas"]["CarePlan"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             /** @description The Idempotency-Key was already used for a different request */
             409: {
@@ -6231,6 +10104,9 @@ export interface operations {
                      *           "brand_name": "Wegovy",
                      *           "form": "subcutaneous_injection",
                      *           "presentation": "prefilled_pen",
+                     *           "protocols": [
+                     *             "weight_management"
+                     *           ],
                      *           "categories": [
                      *             "weight_management"
                      *           ],
@@ -6252,6 +10128,19 @@ export interface operations {
                      *               "default_days_supply": 28,
                      *               "default_instructions": "Inject 0.5mg subcutaneously once weekly.",
                      *               "description": "Wegovy titration week 5-8."
+                     *             }
+                     *           ],
+                     *           "fill_types": [
+                     *             {
+                     *               "id": "standard",
+                     *               "name": "Standard",
+                     *               "days_supply": 28,
+                     *               "protocols": [
+                     *                 "weight_management"
+                     *               ],
+                     *               "categories": [
+                     *                 "weight_management"
+                     *               ]
                      *             }
                      *           ]
                      *         }
@@ -6304,6 +10193,9 @@ export interface operations {
                      *       "brand_name": "Wegovy",
                      *       "form": "subcutaneous_injection",
                      *       "presentation": "prefilled_pen",
+                     *       "protocols": [
+                     *         "weight_management"
+                     *       ],
                      *       "categories": [
                      *         "weight_management"
                      *       ],
@@ -6325,6 +10217,19 @@ export interface operations {
                      *           "default_days_supply": 28,
                      *           "default_instructions": "Inject 0.5mg subcutaneously once weekly.",
                      *           "description": "Wegovy titration week 5-8."
+                     *         }
+                     *       ],
+                     *       "fill_types": [
+                     *         {
+                     *           "id": "standard",
+                     *           "name": "Standard",
+                     *           "days_supply": 28,
+                     *           "protocols": [
+                     *             "weight_management"
+                     *           ],
+                     *           "categories": [
+                     *             "weight_management"
+                     *           ]
                      *         }
                      *       ]
                      *     }
@@ -6478,6 +10383,7 @@ export interface operations {
                     "application/json": components["schemas"]["Document"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             /** @description The upload has already been redeemed, or the Idempotency-Key was already used for a different request */
@@ -6706,22 +10612,26 @@ export interface operations {
                      *           "latest_appointment": null,
                      *           "status": "pending_review",
                      *           "escalation_reason": null,
+                     *           "cancellation_reason": null,
                      *           "created_at": "2026-04-30T10:15:00Z",
                      *           "updated_at": "2026-04-30T15:30:00Z",
+                     *           "in_review_at": null,
+                     *           "escalated_at": null,
                      *           "completed_at": null,
                      *           "canceled_at": null,
                      *           "intake_form": {
                      *             "id": "itk_test_00000000000000000000000001",
                      *             "data": {
-                     *               "allergies": "sulfa",
                      *               "weight_lbs": 210,
                      *               "height_inches": 65,
                      *               "pregnancy_status": "not_applicable"
-                     *             }
+                     *             },
+                     *             "protocol_version": null
                      *           },
                      *           "care_plan": {
                      *             "status": "pending_review",
                      *             "category": "weight_management",
+                     *             "protocol": "weight_management",
                      *             "clinician_notes": null
                      *           },
                      *           "clinician": null,
@@ -6741,22 +10651,26 @@ export interface operations {
                      *           "latest_appointment": null,
                      *           "status": "pending_review",
                      *           "escalation_reason": null,
+                     *           "cancellation_reason": null,
                      *           "created_at": "2026-04-30T10:15:00Z",
                      *           "updated_at": "2026-04-30T15:30:00Z",
+                     *           "in_review_at": null,
+                     *           "escalated_at": null,
                      *           "completed_at": null,
                      *           "canceled_at": null,
                      *           "intake_form": {
                      *             "id": "itk_test_00000000000000000000000002",
                      *             "data": {
-                     *               "allergies": "sulfa",
                      *               "weight_lbs": 210,
                      *               "height_inches": 65,
                      *               "pregnancy_status": "not_applicable"
-                     *             }
+                     *             },
+                     *             "protocol_version": null
                      *           },
                      *           "care_plan": {
                      *             "status": "pending_review",
                      *             "category": "weight_management",
+                     *             "protocol": "weight_management",
                      *             "clinician_notes": null
                      *           },
                      *           "clinician": null,
@@ -6810,9 +10724,10 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Encounter"];
+                    "application/json": components["schemas"]["EncounterCreateResponse"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             /** @description An intake upload was already redeemed */
             409: {
@@ -6832,7 +10747,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorResponse"];
                 };
             };
-            /** @description Validation failure (intake, requested treatments, plan state), or no Lithos clinician in the patient's state can take it right now (`encounter.no_licensed_availability`) */
+            /** @description Validation failure (intake, requested treatments, plan state), no Lithos clinician in the patient's state can take it right now (`encounter.no_licensed_availability`), the care plan's lab results are not on file (`labs.required`), or the patient is outside the protocol's patient requirements (`patient.age_out_of_range`, `patient.sex_not_treated`) or enrolled in Medicare, Medicaid or Tricare (`patient.government_insurance`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -6900,22 +10815,26 @@ export interface operations {
                      *       "latest_appointment": null,
                      *       "status": "canceled",
                      *       "escalation_reason": null,
+                     *       "cancellation_reason": "partner_requested",
                      *       "created_at": "2026-04-30T10:15:00Z",
                      *       "updated_at": "2026-04-30T15:30:00Z",
+                     *       "in_review_at": null,
+                     *       "escalated_at": null,
                      *       "completed_at": null,
                      *       "canceled_at": "2026-04-30T15:30:00Z",
                      *       "intake_form": {
                      *         "id": "itk_test_00000000000000000000000001",
                      *         "data": {
-                     *           "allergies": "sulfa",
                      *           "weight_lbs": 210,
                      *           "height_inches": 65,
                      *           "pregnancy_status": "not_applicable"
-                     *         }
+                     *         },
+                     *         "protocol_version": null
                      *       },
                      *       "care_plan": {
                      *         "status": "pending_review",
                      *         "category": "weight_management",
+                     *         "protocol": "weight_management",
                      *         "clinician_notes": null
                      *       },
                      *       "clinician": null,
@@ -6926,7 +10845,8 @@ export interface operations {
                      *           "action": "add",
                      *           "status": "pending",
                      *           "treatment_id": null,
-                     *           "catalog_treatment_id": "wegovy-weight-loss-22",
+                     *           "catalog_treatment_id": "wegovy-weight-loss",
+                     *           "requested_dose_change": null,
                      *           "treatments": []
                      *         }
                      *       ],
@@ -7000,7 +10920,9 @@ export interface operations {
                      *             }
                      *           ],
                      *           "created_at": "2026-04-30T10:15:00Z",
-                     *           "last_message_at": "2026-04-30T10:15:00Z"
+                     *           "last_message_at": "2026-04-30T10:15:00Z",
+                     *           "resolved_at": null,
+                     *           "closed_at": null
                      *         }
                      *       ],
                      *       "pagination": {
@@ -7061,6 +10983,8 @@ export interface operations {
                      *       "references": [],
                      *       "created_at": "2026-04-30T10:15:00Z",
                      *       "last_message_at": "2026-04-30T10:15:00Z",
+                     *       "resolved_at": null,
+                     *       "closed_at": null,
                      *       "messages": [
                      *         {
                      *           "id": "msg_test_00000000000000000000000001",
@@ -7081,6 +11005,7 @@ export interface operations {
                     "application/json": components["schemas"]["Inquiry"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             /** @description An upload in `message.attachments` was already redeemed (`upload.already_used`), or the Idempotency-Key was already used for a different request (`idempotency_key.reused`) */
@@ -7102,6 +11027,81 @@ export interface operations {
                 };
             };
             /** @description Validation failure, or an attachment or reference that is unknown or on another patient (`attachment.not_found`, `reference.invalid`, `upload.not_found`, `upload.invalid_checksum`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    listInquiries: {
+        parameters: {
+            query?: {
+                /** @description Page size. Defaults to 25, maximum 100. */
+                limit?: number;
+                /** @description Opaque cursor from the previous response's `pagination.next_cursor`. */
+                cursor?: string;
+                /** @description Restrict to inquiries for a single patient. */
+                patient_id?: string;
+                /** @description Restrict to inquiries about one encounter: the one its escalation opened, and any that list it in `references`. */
+                encounter_id?: string;
+                /** @description Repeatable: `?status=resolved&status=closed`. */
+                status?: ("open" | "resolved" | "closed")[];
+                /** @description Restrict to open inquiries waiting on this party. `patient`: Lithos is waiting on a reply you relay from the patient. `staff`: the Lithos care team owes the next message. */
+                awaiting?: "patient" | "staff";
+                /** @description Inclusive lower bound on `created_at`. ISO 8601 date-time with `Z` or an offset, for example `2026-09-22T14:30:00Z`. */
+                "created_at[gte]"?: string;
+                /** @description Exclusive upper bound on `created_at`. ISO 8601 date-time with `Z` or an offset, for example `2026-09-22T14:30:00Z`. */
+                "created_at[lt]"?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of inquiries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "data": [
+                     *         {
+                     *           "id": "inq_test_00000000000000000000000001",
+                     *           "patient_id": "pat_test_00000000000000000000000001",
+                     *           "subject": "Injection site question",
+                     *           "object": "inquiry",
+                     *           "status": "open",
+                     *           "awaiting": "staff",
+                     *           "references": [
+                     *             {
+                     *               "type": "encounter",
+                     *               "id": "enc_test_00000000000000000000000001"
+                     *             }
+                     *           ],
+                     *           "created_at": "2026-04-30T10:15:00Z",
+                     *           "last_message_at": "2026-04-30T10:15:00Z",
+                     *           "resolved_at": null,
+                     *           "closed_at": null
+                     *         }
+                     *       ],
+                     *       "pagination": {
+                     *         "next_cursor": null,
+                     *         "has_more": false
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["InquiryListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Invalid query parameter (`limit` out of 1..100, an unknown `status` or `awaiting`, a bad `cursor`, or an unknown parameter) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7146,6 +11146,8 @@ export interface operations {
                      *       ],
                      *       "created_at": "2026-04-30T10:15:00Z",
                      *       "last_message_at": "2026-04-30T10:15:00Z",
+                     *       "resolved_at": null,
+                     *       "closed_at": null,
                      *       "messages": [
                      *         {
                      *           "id": "msg_test_00000000000000000000000001",
@@ -7205,6 +11207,8 @@ export interface operations {
                      *       "references": [],
                      *       "created_at": "2026-04-30T10:15:00Z",
                      *       "last_message_at": "2026-04-30T10:15:00Z",
+                     *       "resolved_at": null,
+                     *       "closed_at": null,
                      *       "messages": [
                      *         {
                      *           "id": "msg_test_00000000000000000000000001",
@@ -7238,6 +11242,7 @@ export interface operations {
                     "application/json": components["schemas"]["Inquiry"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             /** @description An upload in `attachments` was already redeemed (`upload.already_used`) */
@@ -7389,6 +11394,7 @@ export interface operations {
                     "application/json": components["schemas"]["Insurance"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             /** @description A card image upload was already redeemed, or the Idempotency-Key was already used for a different request */
             409: {
@@ -7468,6 +11474,302 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    listIntakes: {
+        parameters: {
+            query?: {
+                /** @description Page size. Defaults to 25, maximum 100. */
+                limit?: number;
+                /** @description Opaque cursor from the previous response's `pagination.next_cursor`. */
+                cursor?: string;
+                /** @description Filter to one patient's intakes. */
+                patient_id?: string;
+                /** @description Filter to the intakes saved for one care plan. */
+                care_plan_id?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Page of intakes */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "data": [
+                     *         {
+                     *           "id": "int_test_00000000000000000000000001",
+                     *           "patient_id": "pat_test_00000000000000000000000001",
+                     *           "care_plan_id": "cpl_test_00000000000000000000000001",
+                     *           "encounter_type": "initial",
+                     *           "answers": {
+                     *             "cirrhosis": false,
+                     *             "pregnancy": false,
+                     *             "indication": "hypercholesterolemia",
+                     *             "drug_hypersensitivity": false,
+                     *             "severe_renal_impairment": false,
+                     *             "recent_cardiac_condition": false,
+                     *             "severe_hepatic_impairment": false,
+                     *             "currently_taking_cyclosporine": false,
+                     *             "familial_hypercholesterolemia": "none",
+                     *             "established_atherosclerotic_cardiovascular_disease": false
+                     *           },
+                     *           "protocol_version": 1,
+                     *           "expires_at": "2026-05-30T10:15:00Z",
+                     *           "created_at": "2026-04-30T10:15:00Z"
+                     *         }
+                     *       ],
+                     *       "pagination": {
+                     *         "next_cursor": null,
+                     *         "has_more": false
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["IntakeListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Malformed pagination cursor or filter parameter */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    createIntake: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional. A key you generate for this request (a UUID works), up to 255 characters. Send the same key and body again and you get the same status and the same resource back, as it is now, with nothing created twice. The same key with a different body returns `409 idempotency_key.reused`. Keys are per organization and are kept for 30 days. See the Retrying requests guide. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IntakeCreate"];
+            };
+        };
+        responses: {
+            /** @description Intake saved */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "int_test_00000000000000000000000001",
+                     *       "patient_id": "pat_test_00000000000000000000000001",
+                     *       "care_plan_id": "cpl_test_00000000000000000000000001",
+                     *       "encounter_type": "initial",
+                     *       "answers": {
+                     *         "indication": "hypercholesterolemia",
+                     *         "familial_hypercholesterolemia": "none",
+                     *         "established_atherosclerotic_cardiovascular_disease": false,
+                     *         "recent_cardiac_condition": false,
+                     *         "drug_hypersensitivity": false,
+                     *         "cirrhosis": false,
+                     *         "severe_hepatic_impairment": false,
+                     *         "severe_renal_impairment": false,
+                     *         "pregnancy": false,
+                     *         "currently_taking_cyclosporine": false
+                     *       },
+                     *       "protocol_version": 1,
+                     *       "expires_at": "2026-05-30T10:15:00Z",
+                     *       "created_at": "2026-04-30T10:15:00Z",
+                     *       "warnings": []
+                     *     }
+                     */
+                    "application/json": components["schemas"]["IntakeCreateResponse"];
+                };
+            };
+            400: components["responses"]["InvalidJson"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Idempotency-Key reused, or an upload was already used */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description An upload in the answers has expired */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Invalid answers, unknown care plan, or unknown upload */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getIntake: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lithos intake ID. */
+                intake_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The intake */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "int_test_00000000000000000000000001",
+                     *       "patient_id": "pat_test_00000000000000000000000001",
+                     *       "care_plan_id": "cpl_test_00000000000000000000000001",
+                     *       "encounter_type": "initial",
+                     *       "answers": {
+                     *         "cirrhosis": false,
+                     *         "pregnancy": false,
+                     *         "indication": "hypercholesterolemia",
+                     *         "drug_hypersensitivity": false,
+                     *         "severe_renal_impairment": false,
+                     *         "recent_cardiac_condition": false,
+                     *         "severe_hepatic_impairment": false,
+                     *         "currently_taking_cyclosporine": false,
+                     *         "familial_hypercholesterolemia": "none",
+                     *         "established_atherosclerotic_cardiovascular_disease": false
+                     *       },
+                     *       "protocol_version": 1,
+                     *       "expires_at": "2026-05-30T10:15:00Z",
+                     *       "created_at": "2026-04-30T10:15:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Intake"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listInvoices: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Your organization's invoices */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "data": [
+                     *         {
+                     *           "id": "bin_test_00000000000000000000000001",
+                     *           "status": "open",
+                     *           "number": null,
+                     *           "period_from": "2026-11-02",
+                     *           "period_to": "2026-11-15",
+                     *           "due_on": null,
+                     *           "total_cents": 9000,
+                     *           "credits_cents": 0,
+                     *           "amount_due_cents": 9000,
+                     *           "pay_url": null,
+                     *           "lines": [
+                     *             {
+                     *               "label": "Async visit, approved",
+                     *               "quantity": 2,
+                     *               "unit_cents": 4500,
+                     *               "amount_cents": 9000
+                     *             }
+                     *           ],
+                     *           "sent_at": "2026-04-30T10:15:00Z",
+                     *           "paid_at": null
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["InvoiceListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    listLabPanels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Lab panels */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "data": [
+                     *         {
+                     *           "slug": "example-panel",
+                     *           "version": 1,
+                     *           "name": "Example panel",
+                     *           "description": "An example panel.",
+                     *           "items": [
+                     *             {
+                     *               "slug": "example_test_a",
+                     *               "quest_code": "0001",
+                     *               "test_codes": null,
+                     *               "display_name": "Example test A",
+                     *               "labcorp_code": "000001"
+                     *             },
+                     *             {
+                     *               "slug": "example_test_b",
+                     *               "quest_code": "0002",
+                     *               "test_codes": null,
+                     *               "display_name": "Example test B",
+                     *               "labcorp_code": "000002"
+                     *             }
+                     *           ]
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["LabPanelListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
     listLabRequisitions: {
         parameters: {
             query?: {
@@ -7480,7 +11782,7 @@ export interface operations {
                 /** @description Filter to lab requisitions on a single care plan. */
                 care_plan_id?: string;
                 /** @description Repeatable: `?status=approved&status=expired`. */
-                status?: ("approved" | "canceled" | "expired")[];
+                status?: ("requested" | "approved" | "canceled" | "expired")[];
                 /** @description Inclusive lower bound on `created_at`. ISO 8601 date-time with `Z` or an offset, for example `2026-09-22T14:30:00Z`. */
                 "created_at[gte]"?: string;
                 /** @description Exclusive upper bound on `created_at`. ISO 8601 date-time with `Z` or an offset, for example `2026-09-22T14:30:00Z`. */
@@ -7510,19 +11812,23 @@ export interface operations {
                      *           "preset": "lipid_workup",
                      *           "ordered_items": [
                      *             {
-                     *               "slug": "lipid_panel",
-                     *               "quest_code": null,
                      *               "display_name": "Lipid Panel",
-                     *               "labcorp_code": null
+                     *               "labcorp_code": null,
+                     *               "quest_code": null,
+                     *               "slug": "lipid_panel",
+                     *               "test_codes": null
                      *             }
                      *           ],
+                     *           "protocol_tests": null,
                      *           "diagnosis_codes": [],
                      *           "status": "approved",
                      *           "pdf_status": "queued",
                      *           "valid_through": null,
+                     *           "self_pay": false,
                      *           "created_at": "2026-04-30T10:15:00Z",
                      *           "updated_at": "2026-04-30T15:30:00Z",
                      *           "approved_at": "2026-04-30T10:15:00Z",
+                     *           "issued_at": null,
                      *           "canceled_at": null,
                      *           "expired_at": null,
                      *           "clinician": {
@@ -7544,19 +11850,23 @@ export interface operations {
                      *           "preset": "lipid_workup",
                      *           "ordered_items": [
                      *             {
-                     *               "slug": "lipid_panel",
-                     *               "quest_code": null,
                      *               "display_name": "Lipid Panel",
-                     *               "labcorp_code": null
+                     *               "labcorp_code": null,
+                     *               "quest_code": null,
+                     *               "slug": "lipid_panel",
+                     *               "test_codes": null
                      *             }
                      *           ],
+                     *           "protocol_tests": null,
                      *           "diagnosis_codes": [],
                      *           "status": "approved",
                      *           "pdf_status": "ready",
                      *           "valid_through": "2026-07-29",
+                     *           "self_pay": false,
                      *           "created_at": "2026-04-30T10:15:00Z",
                      *           "updated_at": "2026-04-30T15:30:00Z",
                      *           "approved_at": "2026-04-30T10:15:00Z",
+                     *           "issued_at": "2026-04-30T10:15:00Z",
                      *           "canceled_at": null,
                      *           "expired_at": null,
                      *           "clinician": {
@@ -7595,6 +11905,140 @@ export interface operations {
             };
         };
     };
+    createLabRequisition: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional. A key you generate for this request (a UUID works), up to 255 characters. Send the same key and body again and you get the same status and the same resource back, as it is now, with nothing created twice. The same key with a different body returns `409 idempotency_key.reused`. Keys are per organization and are kept for 30 days. See the Retrying requests guide. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LabRequisitionCreate"];
+            };
+        };
+        responses: {
+            /** @description Requisition created and signed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "lbr_test_00000000000000000000000001",
+                     *       "patient_id": "pat_test_00000000000000000000000001",
+                     *       "care_plan_id": "cpl_test_00000000000000000000000001",
+                     *       "encounter_id": null,
+                     *       "panel": "protocol",
+                     *       "preset": "protocol",
+                     *       "ordered_items": [
+                     *         {
+                     *           "display_name": "Lipid Panel",
+                     *           "labcorp_code": "303756",
+                     *           "quest_code": "7600",
+                     *           "slug": "lipid_panel",
+                     *           "test_codes": [
+                     *             "total_cholesterol",
+                     *             "ldl_c",
+                     *             "hdl_c",
+                     *             "triglycerides"
+                     *           ]
+                     *         },
+                     *         {
+                     *           "display_name": "Apolipoprotein B",
+                     *           "labcorp_code": "167015",
+                     *           "quest_code": "5224",
+                     *           "slug": "apolipoprotein_b",
+                     *           "test_codes": [
+                     *             "apo_b"
+                     *           ]
+                     *         },
+                     *         {
+                     *           "display_name": "Lipoprotein(a)",
+                     *           "labcorp_code": "120188",
+                     *           "quest_code": "34604",
+                     *           "slug": "lipoprotein_a",
+                     *           "test_codes": [
+                     *             "lipoprotein_a"
+                     *           ]
+                     *         },
+                     *         {
+                     *           "display_name": "HbA1c",
+                     *           "labcorp_code": "001453",
+                     *           "quest_code": "496",
+                     *           "slug": "hba1c",
+                     *           "test_codes": [
+                     *             "hba1c"
+                     *           ]
+                     *         }
+                     *       ],
+                     *       "protocol_tests": {
+                     *         "required": [
+                     *           "total_cholesterol",
+                     *           "ldl_c",
+                     *           "hdl_c",
+                     *           "triglycerides"
+                     *         ],
+                     *         "optional": [
+                     *           "apo_b",
+                     *           "lipoprotein_a",
+                     *           "hba1c"
+                     *         ]
+                     *       },
+                     *       "diagnosis_codes": [
+                     *         "E78.00",
+                     *         "Z79.899"
+                     *       ],
+                     *       "status": "approved",
+                     *       "pdf_status": "queued",
+                     *       "valid_through": null,
+                     *       "self_pay": false,
+                     *       "created_at": "2026-04-30T10:15:00Z",
+                     *       "updated_at": "2026-04-30T15:30:00Z",
+                     *       "approved_at": "2026-04-30T10:15:00Z",
+                     *       "issued_at": null,
+                     *       "canceled_at": null,
+                     *       "expired_at": null,
+                     *       "clinician": {
+                     *         "id": "clin_test_00000000000000000000000001",
+                     *         "npi": "1234567890",
+                     *         "credentials": "MD",
+                     *         "first_name": "Maya",
+                     *         "last_name": "Patel",
+                     *         "profile_picture_url": null
+                     *       },
+                     *       "download": null
+                     *     }
+                     */
+                    "application/json": components["schemas"]["LabRequisition"];
+                };
+            };
+            400: components["responses"]["InvalidJson"];
+            401: components["responses"]["Unauthorized"];
+            /** @description The Idempotency-Key was already used for a different request */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation failure: no such care plan in your organization (`resource.not_found`), lab requisitions not set up yet for the plan's protocol (`lab_requisition.not_available`), nothing to order (`lab_requisition.not_required`), an ineligible or canceled care plan (`lab_requisition.care_plan_closed`), a test Lithos cannot order yet (`lab_requisition.not_orderable`), or Lithos unable to sign (`lab_requisition.no_signer`, `lab_requisition.not_configured`), or a self-pay order for a patient in New York, New Jersey or Rhode Island or with no state on file (`lab_requisition.self_pay_not_available`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     getLabRequisition: {
         parameters: {
             query?: never;
@@ -7623,19 +12067,23 @@ export interface operations {
                      *       "preset": "lipid_workup",
                      *       "ordered_items": [
                      *         {
-                     *           "slug": "lipid_panel",
-                     *           "quest_code": null,
                      *           "display_name": "Lipid Panel",
-                     *           "labcorp_code": null
+                     *           "labcorp_code": null,
+                     *           "quest_code": null,
+                     *           "slug": "lipid_panel",
+                     *           "test_codes": null
                      *         }
                      *       ],
+                     *       "protocol_tests": null,
                      *       "diagnosis_codes": [],
                      *       "status": "approved",
                      *       "pdf_status": "ready",
                      *       "valid_through": "2026-07-29",
+                     *       "self_pay": false,
                      *       "created_at": "2026-04-30T10:15:00Z",
                      *       "updated_at": "2026-04-30T15:30:00Z",
                      *       "approved_at": "2026-04-30T10:15:00Z",
+                     *       "issued_at": "2026-04-30T10:15:00Z",
                      *       "canceled_at": null,
                      *       "expired_at": null,
                      *       "clinician": {
@@ -7680,6 +12128,258 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    listLabResults: {
+        parameters: {
+            query?: {
+                /** @description Page size. Defaults to 25, maximum 100. */
+                limit?: number;
+                /** @description Opaque cursor from the previous response's `pagination.next_cursor`. */
+                cursor?: string;
+                /** @description Lab results for one patient. */
+                patient_id?: string;
+                /** @description Lab results in this status. Repeatable. */
+                status?: components["schemas"]["LabResultStatus"][];
+                /** @description Lab results that answer one lab requisition. */
+                lab_requisition_id?: string;
+                /** @description Lab results Lithos linked to one encounter (`encounter_id`). A result without the link is not listed, though it counts for the encounter all the same. */
+                encounter_id?: string;
+                /** @description Lab results with at least one test for this test code. Repeatable. With `collected_on`, the same result has to meet both. */
+                test?: components["schemas"]["LabTestCode"][];
+                /** @description Inclusive lower bound on a test's `collected_on` (`results[].collected_on`). A lab result matches when one of its tests was collected in the range, so one with no tests yet never matches. */
+                "collected_on[gte]"?: string;
+                /** @description Exclusive upper bound on a test's `collected_on` (`results[].collected_on`). */
+                "collected_on[lt]"?: string;
+                /** @description Inclusive lower bound on `created_at`. ISO 8601 date-time with `Z` or an offset, for example `2026-09-22T14:30:00Z`. */
+                "created_at[gte]"?: string;
+                /** @description Exclusive upper bound on `created_at`. ISO 8601 date-time with `Z` or an offset, for example `2026-09-22T14:30:00Z`. */
+                "created_at[lt]"?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of lab results */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "data": [
+                     *         {
+                     *           "id": "lres_test_00000000000000000000000001",
+                     *           "object": "lab_result",
+                     *           "patient_id": "pat_test_00000000000000000000000001",
+                     *           "lab_requisition_id": null,
+                     *           "encounter_id": null,
+                     *           "status": "ready",
+                     *           "lab_name": "Labcorp",
+                     *           "source": "partner",
+                     *           "collected_on": "2026-09-30",
+                     *           "document": {
+                     *             "id": "doc_test_00000000000000000000000001",
+                     *             "download": {
+                     *               "url": "https://files.lithoshealth.com/download/01HXDL1A2B3C4D5E6F7G8H9JKM?signature=...",
+                     *               "method": "GET",
+                     *               "expires_at": "2026-04-30T10:30:00Z"
+                     *             }
+                     *           },
+                     *           "documents": [
+                     *             {
+                     *               "id": "doc_test_00000000000000000000000001",
+                     *               "download": {
+                     *                 "url": "https://files.lithoshealth.com/download/01HXDL1A2B3C4D5E6F7G8H9JKM?signature=...",
+                     *                 "method": "GET",
+                     *                 "expires_at": "2026-04-30T10:30:00Z"
+                     *               }
+                     *             }
+                     *           ],
+                     *           "results": [
+                     *             {
+                     *               "test": "ldl_c",
+                     *               "name": "LDL Chol Calc (NIH)",
+                     *               "panel": "Lipid Cascade",
+                     *               "value": 213,
+                     *               "comparator": null,
+                     *               "unit": "mg/dL",
+                     *               "reported": {
+                     *                 "value": "213",
+                     *                 "unit": "mg/dL"
+                     *               },
+                     *               "reference_range": "0-99",
+                     *               "flag": "High",
+                     *               "interpretation": "abnormal",
+                     *               "comment": null,
+                     *               "collected_on": "2026-09-30"
+                     *             }
+                     *           ],
+                     *           "received_at": "2026-04-30T10:15:00Z",
+                     *           "ready_at": "2026-04-30T10:15:00Z",
+                     *           "rejected_at": null,
+                     *           "created_at": "2026-04-30T10:15:00Z",
+                     *           "updated_at": "2026-04-30T15:30:00Z"
+                     *         }
+                     *       ],
+                     *       "pagination": {
+                     *         "next_cursor": null,
+                     *         "has_more": false
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["LabResultListResponse"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description Invalid query parameter */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    createLabResult: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional. A key you generate for this request (a UUID works), up to 255 characters. Send the same key and body again and you get the same status and the same resource back, as it is now, with nothing created twice. The same key with a different body returns `409 idempotency_key.reused`. Keys are per organization and are kept for 30 days. See the Retrying requests guide. */
+                "Idempotency-Key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LabResultCreate"];
+            };
+        };
+        responses: {
+            /** @description Lab result stored */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabResult"];
+                };
+            };
+            400: components["responses"]["InvalidJson"];
+            401: components["responses"]["Unauthorized"];
+            /** @description The upload has already been redeemed, or the Idempotency-Key was already used for a different request */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description The upload slot or its upload URL has expired */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Validation failure: a field other than `patient_id`, `upload_ids` and `upload_id`, neither or both of `upload_ids` and `upload_id`, an upload listed twice, an unknown patient, an upload that was not found, or stored bytes that do not match the upload's checksum or size */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    getLabResult: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lithos lab result ID. */
+                lab_result_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Lab result found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "lres_test_00000000000000000000000001",
+                     *       "object": "lab_result",
+                     *       "patient_id": "pat_test_00000000000000000000000001",
+                     *       "lab_requisition_id": null,
+                     *       "encounter_id": null,
+                     *       "status": "ready",
+                     *       "lab_name": "Labcorp",
+                     *       "source": "partner",
+                     *       "collected_on": "2026-09-30",
+                     *       "document": {
+                     *         "id": "doc_test_00000000000000000000000001",
+                     *         "download": {
+                     *           "url": "https://files.lithoshealth.com/download/01HXDL1A2B3C4D5E6F7G8H9JKM?signature=...",
+                     *           "method": "GET",
+                     *           "expires_at": "2026-04-30T10:30:00Z"
+                     *         }
+                     *       },
+                     *       "documents": [
+                     *         {
+                     *           "id": "doc_test_00000000000000000000000001",
+                     *           "download": {
+                     *             "url": "https://files.lithoshealth.com/download/01HXDL1A2B3C4D5E6F7G8H9JKM?signature=...",
+                     *             "method": "GET",
+                     *             "expires_at": "2026-04-30T10:30:00Z"
+                     *           }
+                     *         }
+                     *       ],
+                     *       "results": [
+                     *         {
+                     *           "test": "ldl_c",
+                     *           "name": "LDL Chol Calc (NIH)",
+                     *           "panel": "Lipid Cascade",
+                     *           "value": 213,
+                     *           "comparator": null,
+                     *           "unit": "mg/dL",
+                     *           "reported": {
+                     *             "value": "213",
+                     *             "unit": "mg/dL"
+                     *           },
+                     *           "reference_range": "0-99",
+                     *           "flag": "High",
+                     *           "interpretation": "abnormal",
+                     *           "comment": null,
+                     *           "collected_on": "2026-09-30"
+                     *         }
+                     *       ],
+                     *       "received_at": "2026-04-30T10:15:00Z",
+                     *       "ready_at": "2026-04-30T10:15:00Z",
+                     *       "rejected_at": null,
+                     *       "created_at": "2026-04-30T10:15:00Z",
+                     *       "updated_at": "2026-04-30T15:30:00Z"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["LabResult"];
+                };
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
@@ -7741,6 +12441,21 @@ export interface operations {
                 encounter_id?: string;
                 /** @description Repeatable: `?status=processing&status=completed`. */
                 status?: ("pending" | "processing" | "placed" | "completed" | "canceled")[];
+                /**
+                 * @description Return orders whose `fulfillment.status` is one of these values, as the order shows it. Repeat the parameter to include more than one value: `?fulfillment_status=shipped&fulfillment_status=in_transit`.
+                 *
+                 *     `fulfillment.status` is an open set, so any value is accepted. An unknown value matches no order.
+                 *
+                 *     `none` matches orders with no status yet (`fulfillment` is `null`), alone or with other values: `?fulfillment_status=none&fulfillment_status=sent`. Other filters also apply.
+                 * @example [
+                 *       "shipped",
+                 *       "in_transit",
+                 *       "out_for_delivery"
+                 *     ]
+                 */
+                fulfillment_status?: string[];
+                /** @description Filter by delivery type: `mail_order` (shipped to the patient) or `pickup` (collected at the pharmacy). */
+                fulfillment_type?: "mail_order" | "pickup";
                 /** @description Inclusive lower bound on `created_at`. ISO 8601 date-time with `Z` or an offset, for example `2026-09-22T14:30:00Z`. */
                 "created_at[gte]"?: string;
                 /** @description Exclusive upper bound on `created_at`. ISO 8601 date-time with `Z` or an offset, for example `2026-09-22T14:30:00Z`. */
@@ -7766,6 +12481,7 @@ export interface operations {
                      *           "encounter_id": "enc_test_00000000000000000000000001",
                      *           "patient_id": "pat_test_00000000000000000000000001",
                      *           "status": "processing",
+                     *           "fulfillment_type": "pickup",
                      *           "created_at": "2026-04-30T10:15:00Z",
                      *           "updated_at": "2026-04-30T15:30:00Z",
                      *           "processing_at": "2026-04-30T10:15:00Z",
@@ -7807,7 +12523,7 @@ export interface operations {
                      *               "expiration_date": "2027-04-30",
                      *               "created_at": "2026-04-30T10:15:00Z",
                      *               "updated_at": "2026-04-30T15:30:00Z",
-                     *               "catalog_treatment_id": "wegovy-weight-loss-23",
+                     *               "catalog_treatment_id": "wegovy-weight-loss",
                      *               "written_by": {
                      *                 "id": "clin_test_00000000000000000000000001",
                      *                 "npi": "1234567890",
@@ -7830,7 +12546,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            /** @description Malformed pagination cursor or filter parameter */
+            /** @description Malformed pagination cursor or filter parameter. An unsupported `fulfillment_type` returns `422 validation.failed`. The error lists the allowed values. */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7865,6 +12581,7 @@ export interface operations {
                      *       "encounter_id": "enc_test_00000000000000000000000001",
                      *       "patient_id": "pat_test_00000000000000000000000001",
                      *       "status": "processing",
+                     *       "fulfillment_type": "pickup",
                      *       "created_at": "2026-04-30T10:15:00Z",
                      *       "updated_at": "2026-04-30T15:30:00Z",
                      *       "processing_at": "2026-04-30T10:15:00Z",
@@ -7906,7 +12623,7 @@ export interface operations {
                      *           "expiration_date": "2027-04-30",
                      *           "created_at": "2026-04-30T10:15:00Z",
                      *           "updated_at": "2026-04-30T15:30:00Z",
-                     *           "catalog_treatment_id": "wegovy-weight-loss-24",
+                     *           "catalog_treatment_id": "wegovy-weight-loss",
                      *           "written_by": {
                      *             "id": "clin_test_00000000000000000000000001",
                      *             "npi": "1234567890",
@@ -7926,6 +12643,27 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    getOrganization: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Your organization */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Organization"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
     listPatients: {
         parameters: {
             query?: {
@@ -7935,6 +12673,8 @@ export interface operations {
                 cursor?: string;
                 /** @description Filter to the single patient with this `external_id`. Returns 0 or 1 result. */
                 external_id?: string;
+                /** @description Search by name, the start of an email address, a Lithos patient ID (`pat_...`) or an exact `external_id`. For names, every word of `q` must appear anywhere in the first and last names, in any order. Name, email and Lithos patient ID matches ignore case. `external_id` matches the whole value, including case. */
+                q?: string;
             };
             header?: never;
             path?: never;
@@ -7953,12 +12693,12 @@ export interface operations {
                      *       "data": [
                      *         {
                      *           "id": "pat_test_00000000000000000000000001",
-                     *           "external_id": "partner_ref_58",
+                     *           "external_id": "partner_ref",
                      *           "first_name": "Avery",
                      *           "last_name": "Chen",
                      *           "sex": "female",
-                     *           "email": "patient_58@example.com",
-                     *           "phone": "+14155550258",
+                     *           "email": "patient@example.com",
+                     *           "phone": "+14155550200",
                      *           "enrolled_in_government_insurance": false,
                      *           "height_cm": null,
                      *           "time_zone": "America/Los_Angeles",
@@ -7978,12 +12718,12 @@ export interface operations {
                      *         },
                      *         {
                      *           "id": "pat_test_00000000000000000000000002",
-                     *           "external_id": "partner_ref_57",
+                     *           "external_id": "partner_ref",
                      *           "first_name": "Avery",
                      *           "last_name": "Chen",
                      *           "sex": "female",
-                     *           "email": "patient_57@example.com",
-                     *           "phone": "+14155550257",
+                     *           "email": "patient@example.com",
+                     *           "phone": "+14155550200",
                      *           "enrolled_in_government_insurance": false,
                      *           "height_cm": null,
                      *           "time_zone": "America/Los_Angeles",
@@ -8075,6 +12815,7 @@ export interface operations {
                     "application/json": components["schemas"]["Patient"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             /** @description The Idempotency-Key was already used for a different request */
             409: {
@@ -8086,6 +12827,76 @@ export interface operations {
                 };
             };
             /** @description Validation, consent, or external_id conflict failure */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    searchPatients: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PatientSearch"];
+            };
+        };
+        responses: {
+            /** @description A page of matching patients */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "data": [
+                     *         {
+                     *           "id": "pat_test_00000000000000000000000001",
+                     *           "external_id": "partner_ref",
+                     *           "first_name": "Avery",
+                     *           "last_name": "Chen",
+                     *           "sex": "female",
+                     *           "email": "patient@example.com",
+                     *           "phone": "+14155550200",
+                     *           "enrolled_in_government_insurance": false,
+                     *           "height_cm": null,
+                     *           "time_zone": "America/Los_Angeles",
+                     *           "date_of_birth": "1989-04-12",
+                     *           "telehealth_consented_at": "2026-04-30T10:15:00Z",
+                     *           "identity_verified_at": "2026-04-30T10:15:00Z",
+                     *           "created_at": "2026-04-30T10:15:00Z",
+                     *           "updated_at": "2026-04-30T15:30:00Z",
+                     *           "address": {
+                     *             "line1": "1242 Market St",
+                     *             "line2": "Apt 5B",
+                     *             "city": "San Francisco",
+                     *             "state": "CA",
+                     *             "postal_code": "94103"
+                     *           },
+                     *           "assigned_clinician": null
+                     *         }
+                     *       ],
+                     *       "pagination": {
+                     *         "next_cursor": null,
+                     *         "has_more": false
+                     *       }
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PatientListResponse"];
+                };
+            };
+            400: components["responses"]["InvalidJson"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Missing or blank `query`, an unknown body field, or a malformed `cursor` */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -8117,12 +12928,12 @@ export interface operations {
                     /**
                      * @example {
                      *       "id": "pat_test_00000000000000000000000001",
-                     *       "external_id": "partner_ref_59",
+                     *       "external_id": "partner_ref",
                      *       "first_name": "Avery",
                      *       "last_name": "Chen",
                      *       "sex": "female",
-                     *       "email": "patient_59@example.com",
-                     *       "phone": "+14155550259",
+                     *       "email": "patient@example.com",
+                     *       "phone": "+14155550200",
                      *       "enrolled_in_government_insurance": false,
                      *       "height_cm": null,
                      *       "time_zone": "America/Los_Angeles",
@@ -8151,7 +12962,10 @@ export interface operations {
     updatePatient: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional. A key you generate for this request (a UUID works), up to 255 characters. Send the same key and body again and you get the same status and the same resource back, as it is now, with nothing created twice. The same key with a different body returns `409 idempotency_key.reused`. Keys are per organization and are kept for 30 days. See the Retrying requests guide. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description Lithos patient ID. */
                 patient_id: string;
@@ -8177,7 +12991,7 @@ export interface operations {
                      *       "first_name": "Avery",
                      *       "last_name": "Chen",
                      *       "sex": "female",
-                     *       "email": "patient_60@example.com",
+                     *       "email": "patient@example.com",
                      *       "phone": "+14155550199",
                      *       "enrolled_in_government_insurance": false,
                      *       "height_cm": null,
@@ -8200,8 +13014,18 @@ export interface operations {
                     "application/json": components["schemas"]["Patient"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            /** @description The Idempotency-Key was already used for a different request */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
             /** @description Validation failure or immutable-field violation */
             422: {
                 headers: {
@@ -8262,7 +13086,7 @@ export interface operations {
                      *           "expiration_date": "2027-04-30",
                      *           "created_at": "2026-04-30T10:15:00Z",
                      *           "updated_at": "2026-04-30T15:30:00Z",
-                     *           "catalog_treatment_id": "wegovy-weight-loss-25",
+                     *           "catalog_treatment_id": "wegovy-weight-loss",
                      *           "written_by": {
                      *             "id": "clin_test_00000000000000000000000001",
                      *             "npi": "1234567890",
@@ -8329,7 +13153,7 @@ export interface operations {
                      *       "expiration_date": "2027-04-30",
                      *       "created_at": "2026-04-30T10:15:00Z",
                      *       "updated_at": "2026-04-30T15:30:00Z",
-                     *       "catalog_treatment_id": "wegovy-weight-loss-26",
+                     *       "catalog_treatment_id": "wegovy-weight-loss",
                      *       "written_by": {
                      *         "id": "clin_test_00000000000000000000000001",
                      *         "npi": "1234567890",
@@ -8504,6 +13328,436 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
+    validateIntake: {
+        parameters: {
+            query?: {
+                /** @description Send `next` to check only the next version before it takes effect. With `answers`, a passing check returns the next intake version's `protocol_version`. Review any returned warnings, including warnings about replaced questions. <!-- internal -->With `intake_id`, checks as an encounter would at the next version's `effective_from`; the intake's `expires_at` remains the deadline for using it on that date.<!-- /internal --> Omit to check the accepted versions. */
+                version?: "next";
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IntakeValidate"];
+            };
+        };
+        responses: {
+            /** @description The answers pass */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "valid": true,
+                     *       "protocol": "weight_management",
+                     *       "encounter_type": "initial",
+                     *       "protocol_version": 1,
+                     *       "warnings": [],
+                     *       "ineligible_treatments": [],
+                     *       "not_checked": [
+                     *         {
+                     *           "field": "care_plan_id",
+                     *           "message": "The rules that read the patient's record (age, sex, government insurance, height on a follow-up) and the patient's prescriptions on other care plans were not checked. Send `care_plan_id` to check them."
+                     *         },
+                     *         {
+                     *           "field": "requested_treatments",
+                     *           "message": "The rules that read the requested treatments were not checked, and a rule-out names only the protocol's treatments. Send `requested_treatments` to check them."
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["IntakeValidation"];
+                };
+            };
+            400: components["responses"]["InvalidJson"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Invalid answers (`intake_form.schema_invalid` at `/answers/<field>`); <!-- internal -->both `answers` and `intake_id` (`intake.conflict` at `/intake_id`); expired saved intake (`intake.stale` at `/intake_id`); saved intake not found in your organization, protocol or sent care plan (`resource.not_found` at `/intake_id`); intake saved for the other encounter type (`intake.encounter_type_mismatch` at `/intake_id`);<!-- /internal --> unknown protocol (`resource.not_found` at `/protocol`); unknown care plan (`resource.not_found`); care plan cannot take an encounter (`care_plan.not_encounterable`); care plan state gives the other encounter type (`intake.encounter_type_mismatch`); catalog treatment not offered in the protocol (`requested_treatment.protocol_mismatch`); a line the care plan's treatments don't allow (`encounter.treatment_not_refillable`); `intake.no_pending_version` on `version` means the protocol has no next version, or its next version leaves this encounter type's intake unchanged. The questions endpoint returns `404 protocol.version_not_found` for the same case. With `answers` and `version=next`, an `intake_form.schema_invalid` entry has `meta.extension_ends_at` when one of your organization's extensions still covers that answer once the next version takes effect. It is when that extension ends, and it is the deadline for new submissions <!-- internal -->(inline `intake_form` or a new saved intake)<!-- /internal --><!-- public -->with inline `intake_form`<!-- /public -->. This includes a change in the next version to the same question, unless it adds a new condition that a screening rule enforces. The extension must outlast the next version's `effective_from`. A new condition in the next version that a screening rule enforces has no `meta.extension_ends_at`. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    listProtocols: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description ETag from a matching response. Returns 304 Not Modified when unchanged. */
+                "If-None-Match"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Available protocols */
+            200: {
+                headers: {
+                    /**
+                     * @description Private cache for at most five minutes.
+                     * @example private, max-age=300
+                     */
+                    "Cache-Control"?: string;
+                    /** @description Send in If-None-Match to check for changes. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "data": [
+                     *         {
+                     *           "protocol": "sermorelin",
+                     *           "name": "Sermorelin",
+                     *           "effective_from": "2026-04-30T10:15:00Z",
+                     *           "next": {
+                     *             "effective_from": "2026-04-30T10:15:00Z"
+                     *           }
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ProtocolListResponse"];
+                };
+            };
+            /** @description Not Modified: the ETag matches */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    getProtocolIntake: {
+        parameters: {
+            query: {
+                /** @description Which intake questions to read. */
+                encounter_type: "initial" | "follow_up";
+                /** @description Omit for the current intake version. `next` reads the next intake version. A protocol version number of up to nine digits reads that version's questions, including when it leaves this intake unchanged. */
+                version?: string;
+                /** @description Select `2026-12` for rules with `text` and `when`. Omit it for the other rule shapes. */
+                rule_format?: "2026-12";
+            };
+            header?: {
+                /** @description ETag from a matching response. Returns 304 Not Modified when unchanged. */
+                "If-None-Match"?: string;
+            };
+            path: {
+                /** @description Protocol slug, such as `sermorelin`. */
+                protocol: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Intake questions */
+            200: {
+                headers: {
+                    /**
+                     * @description Private cache for at most five minutes, including numbered versions.
+                     * @example private, max-age=300
+                     */
+                    "Cache-Control"?: string;
+                    /** @description Send in If-None-Match to check for changes. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProtocolIntake"];
+                };
+            };
+            /** @description Not Modified: the ETag matches */
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            /** @description protocol.not_found: unknown, unavailable to your organization, or without a current version. protocol.version_not_found: no next intake version for version=next, or a protocol version without questions for this intake. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Missing or invalid encounter_type, an encounter type absent from this version, a malformed version, or an unknown rule_format (source.parameter is rule_format). */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    sandboxGetConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description When your app called */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxConnection"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+        };
+    };
+    sandboxContinueIntoProtocol: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The sync visit or Clinical Consult. */
+                encounter_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * @description The protocol to continue into.
+                     * @example dermatophyte_infection
+                     */
+                    protocol: string;
+                };
+            };
+        };
+        responses: {
+            /** @description The protocol's encounter */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "enc_test_00000000000000000000000001",
+                     *       "patient_id": "pat_test_00000000000000000000000001",
+                     *       "care_plan_id": "cpl_test_00000000000000000000000001",
+                     *       "encounter_type": "initial",
+                     *       "modality": "async",
+                     *       "needs_appointment": false,
+                     *       "latest_appointment": null,
+                     *       "status": "in_review",
+                     *       "escalation_reason": null,
+                     *       "cancellation_reason": null,
+                     *       "created_at": "2026-04-30T10:15:00Z",
+                     *       "updated_at": "2026-04-30T15:30:00Z",
+                     *       "in_review_at": "2026-04-30T10:15:00Z",
+                     *       "escalated_at": null,
+                     *       "completed_at": null,
+                     *       "canceled_at": null,
+                     *       "intake_form": {
+                     *         "id": "itk_test_00000000000000000000000001",
+                     *         "data": {
+                     *           "pregnant": false,
+                     *           "allergies": [],
+                     *           "breastfeeding": false,
+                     *           "planning_pregnancy": false,
+                     *           "current_medications": []
+                     *         },
+                     *         "protocol_version": 1
+                     *       },
+                     *       "care_plan": {
+                     *         "status": "in_review",
+                     *         "category": "dermatophyte_infection",
+                     *         "protocol": "dermatophyte_infection",
+                     *         "clinician_notes": null
+                     *       },
+                     *       "clinician": {
+                     *         "id": "clin_test_00000000000000000000000001",
+                     *         "npi": "1234567890",
+                     *         "credentials": "MD",
+                     *         "first_name": "Maya",
+                     *         "last_name": "Patel",
+                     *         "profile_picture_url": null
+                     *       },
+                     *       "continuity_of_care": "kept",
+                     *       "continued_from_encounter_id": "enc_test_00000000000000000000000002",
+                     *       "requested_treatments": [
+                     *         {
+                     *           "id": "rqt_test_00000000000000000000000001",
+                     *           "action": "add",
+                     *           "status": "pending",
+                     *           "treatment_id": null,
+                     *           "catalog_treatment_id": null,
+                     *           "requested_dose_change": null,
+                     *           "treatments": []
+                     *         }
+                     *       ],
+                     *       "orders": [],
+                     *       "lab_requisitions": [],
+                     *       "patient_message": null
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Encounter"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            /** @description Already continued (`continuation.already_continued`), or the patient has an open care plan in the protocol (`continuation.plan_open`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description Your organization hasn't opted into the protocol (`continuation.not_opted_in`), the encounter isn't a sync visit or Clinical Consult (`continuation.not_a_visit`), the patient's state needs a live visit for the protocol and this is an async consult (`continuation.visit_required`), or the encounter is in the wrong status (`sandbox.invalid_transition`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    sandboxRecordContinuationAnswers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The protocol's encounter continued from a visit or consult. */
+                encounter_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * @example {
+                     *       "affected_areas": [
+                     *         "body"
+                     *       ],
+                     *       "fever": false
+                     *     }
+                     */
+                    answers: {
+                        [key: string]: unknown;
+                    };
+                    /**
+                     * @description How the patient answered: live at the visit, or in reply to an inquiry.
+                     * @default visit
+                     * @enum {string}
+                     */
+                    channel?: "visit" | "inquiry";
+                };
+            };
+        };
+        responses: {
+            /** @description The encounter, with the answers recorded */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "enc_test_00000000000000000000000001",
+                     *       "patient_id": "pat_test_00000000000000000000000001",
+                     *       "care_plan_id": "cpl_test_00000000000000000000000001",
+                     *       "encounter_type": "initial",
+                     *       "modality": "async",
+                     *       "needs_appointment": false,
+                     *       "latest_appointment": null,
+                     *       "status": "in_review",
+                     *       "escalation_reason": null,
+                     *       "cancellation_reason": null,
+                     *       "created_at": "2026-04-30T10:15:00Z",
+                     *       "updated_at": "2026-04-30T15:30:00Z",
+                     *       "in_review_at": "2026-04-30T10:15:00Z",
+                     *       "escalated_at": null,
+                     *       "completed_at": null,
+                     *       "canceled_at": null,
+                     *       "intake_form": {
+                     *         "id": "itk_test_00000000000000000000000001",
+                     *         "data": {
+                     *           "pregnant": false,
+                     *           "allergies": [],
+                     *           "breastfeeding": false,
+                     *           "planning_pregnancy": false,
+                     *           "current_medications": [],
+                     *           "affected_areas": [
+                     *             "body"
+                     *           ],
+                     *           "fever": false
+                     *         },
+                     *         "protocol_version": 1
+                     *       },
+                     *       "care_plan": {
+                     *         "status": "in_review",
+                     *         "category": "dermatophyte_infection",
+                     *         "protocol": "dermatophyte_infection",
+                     *         "clinician_notes": null
+                     *       },
+                     *       "clinician": {
+                     *         "id": "clin_test_00000000000000000000000001",
+                     *         "npi": "1234567890",
+                     *         "credentials": "MD",
+                     *         "first_name": "Maya",
+                     *         "last_name": "Patel",
+                     *         "profile_picture_url": null
+                     *       },
+                     *       "continuity_of_care": "kept",
+                     *       "continued_from_encounter_id": "enc_test_00000000000000000000000002",
+                     *       "requested_treatments": [
+                     *         {
+                     *           "id": "rqt_test_00000000000000000000000001",
+                     *           "action": "add",
+                     *           "status": "pending",
+                     *           "treatment_id": null,
+                     *           "catalog_treatment_id": null,
+                     *           "requested_dose_change": null,
+                     *           "treatments": []
+                     *         }
+                     *       ],
+                     *       "orders": [],
+                     *       "lab_requisitions": [],
+                     *       "patient_message": null
+                     *     }
+                     */
+                    "application/json": components["schemas"]["Encounter"];
+                };
+            };
+            404: components["responses"]["NotFound"];
+            /** @description A question the protocol doesn't ask, an answer that doesn't read under its schema (`validation.failed`), an encounter that wasn't continued (`continuation.not_a_continuation`), or one in the wrong status (`sandbox.invalid_transition`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     sandboxStartReview: {
         parameters: {
             query?: never;
@@ -8563,6 +13817,7 @@ export interface operations {
                     "application/json": components["schemas"]["Encounter"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             /** @description The encounter is not `pending_review` or `in_review` (`sandbox.invalid_transition`), or the body is invalid (`validation.failed`) */
@@ -8635,9 +13890,45 @@ export interface operations {
                     "application/json": components["schemas"]["Encounter"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             /** @description The request is invalid (`validation.failed`), for example a `modified` treatment has no `dosage_ids`; a dosage or lab preset was not found (`resource.not_found`); the encounter is in the wrong status (`sandbox.invalid_transition`); it changed while the request ran (`sandbox.encounter_moved_on`); or the requested completion is invalid (`sandbox.completion_invalid`), for example a discretionary add has no medication */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    sandboxAddFormularyPrograms: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxFormularyRequest"];
+            };
+        };
+        responses: {
+            /** @description The programs your formulary holds */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SandboxFormulary"];
+                };
+            };
+            400: components["responses"]["InvalidJson"];
+            401: components["responses"]["Unauthorized"];
+            /** @description A name in `programs` is not a care plan category, or the list is empty */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -8673,6 +13964,7 @@ export interface operations {
                     "application/json": components["schemas"]["Inquiry"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             /** @description Validation failure, or the inquiry is already resolved or closed (`inquiry.not_open`) */
@@ -8745,9 +14037,88 @@ export interface operations {
                     "application/json": components["schemas"]["Inquiry"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
-            /** @description Validation failure (`reason` not one you can pick, or `note` missing or blank), or the inquiry is already resolved or closed (`inquiry.not_open`) */
+            /** @description Validation failure (`reason` not one you can pick, or `note` missing or blank), `needs_encounter` on an inquiry about an encounter (`inquiry.related_to_encounter`), or the inquiry is already resolved or closed (`inquiry.not_open`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    sandboxSimulateLabResultReady: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lithos lab result ID. */
+                lab_result_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["SandboxLabResultReady"];
+            };
+        };
+        responses: {
+            /** @description Lab result accepted with the tests filed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabResult"];
+                };
+            };
+            400: components["responses"]["InvalidJson"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            /** @description The result is not `processing` (`sandbox.invalid_transition`), no care plan needs labs and no `tests` were sent (`sandbox.no_required_tests`), a test already on the result lacks its value or date (`lab_result.missing_information`), no sandbox reviewer is provisioned (`sandbox.no_clinician`), or the body is invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    sandboxSimulateLabResultReject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lithos lab result ID. */
+                lab_result_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SandboxLabResultReject"];
+            };
+        };
+        responses: {
+            /** @description Lab result rejected */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LabResult"];
+                };
+            };
+            400: components["responses"]["InvalidJson"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            /** @description The result is not `processing` (`sandbox.invalid_transition`), no sandbox reviewer is provisioned (`sandbox.no_clinician`), or the body is invalid */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -8860,6 +14231,74 @@ export interface operations {
             };
         };
     };
+    sandboxShipOrder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lithos order ID. */
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Order shipped */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Order"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            /** @description The order is not a `placed` or `completed` mail order (`sandbox.invalid_transition`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    sandboxDeliverOrder: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Lithos order ID. */
+                order_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Order delivered */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Order"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            /** @description The order is not a `placed` or `completed` mail order (`sandbox.invalid_transition`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
     sandboxCancelOrder: {
         parameters: {
             query?: never;
@@ -8923,13 +14362,18 @@ export interface operations {
                      *         "client_id": "client_01DOCS",
                      *         "client_secret": "sk_sandbox_docs",
                      *         "token_url": "http://www.example.com/v1/oauth2/token",
-                     *         "api_base_url": "http://www.example.com/v1"
+                     *         "api_base_url": "http://www.example.com/v1",
+                     *         "one_password_share": {
+                     *           "url": "https://share.1password.com/s#docs",
+                     *           "expires_at": "2026-05-07T10:15:00Z"
+                     *         }
                      *       }
                      *     }
                      */
                     "application/json": components["schemas"]["SandboxCredentials"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             /** @description Not an email address, or the organization limit is reached */
             422: {
                 headers: {
@@ -8991,6 +14435,7 @@ export interface operations {
                     "application/json": components["schemas"]["SandboxTestClock"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             /** @description The organization already has a test clock */
             409: {
@@ -9060,6 +14505,7 @@ export interface operations {
                     "application/json": components["schemas"]["SandboxTestClock"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             /** @description `to_time` is missing, is not a date-time, or is not later than the clock's current time (`validation.failed`). A test clock only moves forward */
@@ -9076,7 +14522,10 @@ export interface operations {
     createSlotReservation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional. A key you generate for this request (a UUID works), up to 255 characters. Send the same key and body again and you get the same status and the same resource back, as it is now, with nothing created twice. The same key with a different body returns `409 idempotency_key.reused`. Keys are per organization and are kept for 30 days. See the Retrying requests guide. */
+                "Idempotency-Key"?: string;
+            };
             path?: never;
             cookie?: never;
         };
@@ -9118,8 +14567,9 @@ export interface operations {
                     "application/json": components["schemas"]["SlotReservation"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
-            /** @description The time was taken (`slot.taken`), or the visit this `slot_token` was issued to move is no longer scheduled */
+            /** @description The time was taken (`slot.taken`), or the visit this `slot_token` was issued to move is no longer scheduled or has started (`appointment.already_started`), or the Idempotency-Key was already used for a different request (`idempotency_key.reused`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9142,7 +14592,10 @@ export interface operations {
     releaseSlotReservation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional. A key you generate for this request (a UUID works), up to 255 characters. Send the same key and body again and you get the same status and the same resource back, as it is now, with nothing created twice. The same key with a different body returns `409 idempotency_key.reused`. Keys are per organization and are kept for 30 days. See the Retrying requests guide. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The `reservation_token` returned when the slot was held. */
                 reservation_token: string;
@@ -9185,12 +14638,24 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            /** @description The Idempotency-Key was already used for a different request */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     extendSlotReservation: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional. A key you generate for this request (a UUID works), up to 255 characters. Send the same key and body again and you get the same status and the same resource back, as it is now, with nothing created twice. The same key with a different body returns `409 idempotency_key.reused`. Keys are per organization and are kept for 30 days. See the Retrying requests guide. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description The `reservation_token` returned when the slot was held. */
                 reservation_token: string;
@@ -9233,7 +14698,7 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
-            /** @description The hold is consumed, released or past `expires_at` (`slot_reservation.not_active`), or has already been extended (`slot_reservation.already_extended`) */
+            /** @description The hold is consumed, released or past `expires_at` (`slot_reservation.not_active`), or has already been extended (`slot_reservation.already_extended`), or the Idempotency-Key was already used for a different request (`idempotency_key.reused`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -9287,6 +14752,7 @@ export interface operations {
                     "application/json": components["schemas"]["Upload"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             /** @description The Idempotency-Key was already used for a different request, or the upload it reserved was already redeemed */
             409: {
@@ -9474,10 +14940,12 @@ export interface operations {
                      *           "id": "whe_test_00000000000000000000000001",
                      *           "url": "https://partner-3.example.com/webhooks",
                      *           "status": "active",
+                     *           "disabled_reason": null,
                      *           "last_success_at": null,
                      *           "disabled_at": null,
                      *           "created_at": "2026-04-30T10:15:00Z",
-                     *           "updated_at": "2026-04-30T15:30:00Z"
+                     *           "updated_at": "2026-04-30T15:30:00Z",
+                     *           "previous_signing_secret_expires_at": null
                      *         }
                      *       ]
                      *     }
@@ -9515,16 +14983,19 @@ export interface operations {
                      *       "id": "whe_test_00000000000000000000000001",
                      *       "url": "https://verda.example.com/hooks",
                      *       "status": "active",
+                     *       "disabled_reason": null,
                      *       "last_success_at": null,
                      *       "disabled_at": null,
                      *       "created_at": "2026-04-30T10:15:00Z",
                      *       "updated_at": "2026-04-30T15:30:00Z",
+                     *       "previous_signing_secret_expires_at": null,
                      *       "signing_secret": "whsec_abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"
                      *     }
                      */
                     "application/json": components["schemas"]["WebhookEndpointCreateResponse"];
                 };
             };
+            400: components["responses"]["InvalidJson"];
             401: components["responses"]["Unauthorized"];
             /** @description An active endpoint already exists for your organization, or the Idempotency-Key was already used for a different request */
             409: {
@@ -9549,7 +15020,10 @@ export interface operations {
     testWebhookEndpoint: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional. A key you generate for this request (a UUID works), up to 255 characters. Send the same key and body again and you get the same status and the same resource back, as it is now, with nothing created twice. The same key with a different body returns `409 idempotency_key.reused`. Keys are per organization and are kept for 30 days. See the Retrying requests guide. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description Lithos webhook endpoint ID. */
                 id: string;
@@ -9587,12 +15061,89 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            /** @description The Idempotency-Key was already used for a different request */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    rotateWebhookEndpointSecret: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Optional. A key you generate for this request (a UUID works), up to 255 characters. Send the same key and body again and you get the same status and the same resource back, as it is now, with nothing created twice. The same key with a different body returns `409 idempotency_key.reused`. Keys are per organization and are kept for 30 days. See the Retrying requests guide. */
+                "Idempotency-Key"?: string;
+            };
+            path: {
+                /** @description Lithos webhook endpoint ID. */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["WebhookEndpointRotateSecret"];
+            };
+        };
+        responses: {
+            /** @description Secret rotated — the response includes the new signing secret */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": "whe_test_00000000000000000000000001",
+                     *       "url": "https://partner-7.example.com/webhooks",
+                     *       "status": "active",
+                     *       "disabled_reason": null,
+                     *       "last_success_at": null,
+                     *       "disabled_at": null,
+                     *       "created_at": "2026-04-30T10:15:00Z",
+                     *       "updated_at": "2026-04-30T15:30:00Z",
+                     *       "previous_signing_secret_expires_at": "2026-04-30T10:15:00Z",
+                     *       "signing_secret": "whsec_abcdefghijklmnopqrstuvwxyz0123456789ABCDEF"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["WebhookEndpointCreateResponse"];
+                };
+            };
+            400: components["responses"]["InvalidJson"];
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            /** @description `webhook_endpoint.rotation_in_progress`: the last rotation's 24 hours have not ended. `meta.previous_signing_secret_expires_at` says when they do; both secrets keep signing until then. `webhook_endpoint.rotation_replaced`: the secret this `Idempotency-Key` returned has been replaced or revoked; use a new key. `idempotency_key.reused`: the key was used with a different body. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description `webhook_endpoint.not_active`: the endpoint is disabled; register a new one. Or `revoke_previous_secret` is not a boolean. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     disableWebhookEndpoint: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description Optional. A key you generate for this request (a UUID works), up to 255 characters. Send the same key and body again and you get the same status and the same resource back, as it is now, with nothing created twice. The same key with a different body returns `409 idempotency_key.reused`. Keys are per organization and are kept for 30 days. See the Retrying requests guide. */
+                "Idempotency-Key"?: string;
+            };
             path: {
                 /** @description Lithos webhook endpoint ID. */
                 id: string;
@@ -9610,12 +15161,14 @@ export interface operations {
                     /**
                      * @example {
                      *       "id": "whe_test_00000000000000000000000001",
-                     *       "url": "https://partner-6.example.com/webhooks",
+                     *       "url": "https://partner-10.example.com/webhooks",
                      *       "status": "disabled",
+                     *       "disabled_reason": "disabled_by_partner",
                      *       "last_success_at": null,
                      *       "disabled_at": "2026-04-30T10:15:00Z",
                      *       "created_at": "2026-04-30T10:15:00Z",
-                     *       "updated_at": "2026-04-30T15:30:00Z"
+                     *       "updated_at": "2026-04-30T15:30:00Z",
+                     *       "previous_signing_secret_expires_at": null
                      *     }
                      */
                     "application/json": components["schemas"]["WebhookEndpoint"];
@@ -9623,12 +15176,37 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            /** @description The Idempotency-Key was already used for a different request */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
         };
     };
     webhookEncounterCreated: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9650,7 +15228,23 @@ export interface operations {
     webhookEncounterInReview: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9672,7 +15266,23 @@ export interface operations {
     webhookEncounterEscalated: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9694,7 +15304,23 @@ export interface operations {
     webhookEncounterCompleted: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9716,7 +15342,23 @@ export interface operations {
     webhookEncounterCanceled: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9738,7 +15380,23 @@ export interface operations {
     webhookCarePlanActive: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9757,10 +15415,64 @@ export interface operations {
             };
         };
     };
+    webhookCarePlanPendingReview: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CarePlanPendingReviewEvent"];
+            };
+        };
+        responses: {
+            /** @description Delivery acknowledged. Any 2xx counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     webhookCarePlanIneligible: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9782,7 +15494,23 @@ export interface operations {
     webhookCarePlanRefillDue: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9801,10 +15529,64 @@ export interface operations {
             };
         };
     };
+    webhookCarePlanRequirementsMet: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CarePlanRequirementsMetEvent"];
+            };
+        };
+        responses: {
+            /** @description Delivery acknowledged. Any 2xx counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     webhookOrderCreated: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9826,7 +15608,23 @@ export interface operations {
     webhookOrderProcessing: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9848,7 +15646,23 @@ export interface operations {
     webhookOrderPlaced: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9867,10 +15681,140 @@ export interface operations {
             };
         };
     };
+    webhookOrderTrackingAvailable: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrderTrackingAvailableEvent"];
+            };
+        };
+        responses: {
+            /** @description Delivery acknowledged. Any 2xx counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    webhookOrderShipped: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrderShippedEvent"];
+            };
+        };
+        responses: {
+            /** @description Delivery acknowledged. Any 2xx counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    webhookOrderDelivered: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OrderDeliveredEvent"];
+            };
+        };
+        responses: {
+            /** @description Delivery acknowledged. Any 2xx counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     webhookOrderCompleted: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9892,7 +15836,23 @@ export interface operations {
     webhookOrderCanceled: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9914,7 +15874,23 @@ export interface operations {
     webhookPriorAuthorizationCreated: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9936,7 +15912,23 @@ export interface operations {
     webhookPriorAuthorizationApproved: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9958,7 +15950,23 @@ export interface operations {
     webhookPriorAuthorizationDenied: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -9980,7 +15988,23 @@ export interface operations {
     webhookPriorAuthorizationExpired: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10002,7 +16026,23 @@ export interface operations {
     webhookPriorAuthorizationCanceled: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10024,7 +16064,23 @@ export interface operations {
     webhookLabRequisitionIssued: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10043,10 +16099,102 @@ export interface operations {
             };
         };
     };
+    webhookLabResultReady: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LabResultReadyEvent"];
+            };
+        };
+        responses: {
+            /** @description Delivery acknowledged. Any 2xx counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    webhookLabResultRejected: {
+        parameters: {
+            query?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LabResultRejectedEvent"];
+            };
+        };
+        responses: {
+            /** @description Delivery acknowledged. Any 2xx counts. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     webhookEncounterAbandoned: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10068,7 +16216,23 @@ export interface operations {
     webhookInquiryCreated: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10090,7 +16254,23 @@ export interface operations {
     webhookInquiryMessageAdded: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10112,7 +16292,23 @@ export interface operations {
     webhookInquiryResolved: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10134,7 +16330,23 @@ export interface operations {
     webhookInquiryClosed: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10156,7 +16368,23 @@ export interface operations {
     webhookAppointmentScheduled: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10178,7 +16406,23 @@ export interface operations {
     webhookAppointmentRescheduled: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10200,7 +16444,23 @@ export interface operations {
     webhookAppointmentStarted: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10222,7 +16482,23 @@ export interface operations {
     webhookAppointmentCanceled: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10244,7 +16520,23 @@ export interface operations {
     webhookAppointmentCompleted: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -10266,7 +16558,23 @@ export interface operations {
     webhookAppointmentNoShow: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /**
+                 * @description Sent on every delivery. `t=` the Unix time the attempt was signed, then one `v1=` per signing secret: the hex HMAC-SHA256 of `{t}.{raw body}`, keyed with your whole `whsec_…` secret. Two `v1` values until `previous_signing_secret_expires_at`, after a rotation that keeps the previous secret. See [Verify the signature](#tag/webhooks) in the Webhooks guide.
+                 * @example t=1714492200,v1=0717d873090b300dd8d3ce36dbf089c7c0814808f163d96ce8523ce64951c1cf
+                 */
+                "X-Lithos-Signature"?: components["parameters"]["X-Lithos-Signature"];
+                /**
+                 * @description Sent on every delivery. The event ID, the same as `id` in the body.
+                 * @example evt_test_01HXEV1A2B3C4D5E6F7G8H9JKM
+                 */
+                "X-Lithos-Event-Id"?: components["parameters"]["X-Lithos-Event-Id"];
+                /**
+                 * @description Sent on every delivery. The event type, the same as `type` in the body.
+                 * @example encounter.completed
+                 */
+                "X-Lithos-Event-Type"?: components["parameters"]["X-Lithos-Event-Type"];
+            };
             path?: never;
             cookie?: never;
         };

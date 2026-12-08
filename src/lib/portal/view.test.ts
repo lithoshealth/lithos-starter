@@ -12,15 +12,15 @@ function encounter(overrides: Partial<PortalEncounter> = {}): PortalEncounter {
     escalation_reason: null, created_at: "2026-09-29T20:00:00Z", updated_at: "2026-09-29T20:00:00Z", completed_at: null, canceled_at: null,
     care_plan: { status: "active", category: "lipid_management", clinician_notes: null },
     clinician: null, requested_treatments: [], orders: [], patient_message: null,
-    intake_form: { id: "itk_1", data: { ldl_c: 162, ldl_c_date: "2026-08-20" } },
+    intake_form: { id: "itk_1", data: { ldl_c: 162, ldl_c_date: "2026-08-20" }, protocol_version: null },
     ...overrides,
   } as PortalEncounter; // the fields the portal reads; the rest of the spec's encounter doesn't matter here
 }
 
 function plan(overrides: Partial<CarePlan> = {}): CarePlan {
   return {
-    id: "cpl_1", patient_id: "pat_1", category: "lipid_management", status: "active", clinician_notes: null,
-    created_at: "2026-09-29T20:00:00Z", updated_at: "2026-09-29T20:00:00Z", active_at: null, ineligible_at: null, clinician: imad,
+    id: "cpl_1", patient_id: "pat_1", category: "lipid_management", protocol: "lipid_pcsk9", status: "active", clinician_notes: null,
+    created_at: "2026-09-29T20:00:00Z", updated_at: "2026-09-29T20:00:00Z", pending_review_at: null, active_at: null, ineligible_at: null, clinician: imad,
     treatments: [{
       treatment_id: "thr_1", catalog_treatment_id: "lerochol", status: "active", dosage_id: "dose_1",
       refill_status: "not_eligible", refill_due_at: "2026-10-27T00:00:00Z",
@@ -40,7 +40,7 @@ const order = (overrides: Partial<Order> = {}): Order => ({
 
 const question: Inquiry = {
   id: "inq_1", object: "inquiry", patient_id: "pat_1", subject: "A question", status: "open", awaiting: "patient", references: [],
-  created_at: "2026-09-30T10:00:00Z", last_message_at: "2026-09-30T10:00:00Z",
+  created_at: "2026-09-30T10:00:00Z", last_message_at: "2026-09-30T10:00:00Z", resolved_at: null, closed_at: null,
   messages: [{ id: "msg_1", object: "message", body: "Any muscle aches?", sender: { type: "clinician", id: "clin_1", first_name: "Imad", last_name: "Mouaddine", credentials: "MD", profile_picture_url: null }, attachments: [], created_at: "2026-09-30T10:00:00Z" }],
 };
 
@@ -115,7 +115,7 @@ describe("medications and delivery", () => {
 
   it("shows tracking once the pharmacy ships", () => {
     const shipped = order({
-      status: "placed", placed_at: "2026-09-30T15:00:00Z", fulfillment: { status: "shipped", carrier: "UPS", tracking_number: "1Z999" },
+      status: "placed", placed_at: "2026-09-30T15:00:00Z", fulfillment: { status: "shipped", carrier: "UPS", tracking_number: "1Z999", tracking_url: null, shipped_at: null, delivered_at: null },
       pharmacy: { name: "Walgreens #1234", address: { line1: "123 Main St", city: "San Francisco", state: "CA", postal_code: "94103" } },
       shipping_address: { line1: "410 Sample Street", city: "Brooklyn", state: "NY", postal_code: "11201" },
     });
@@ -127,14 +127,14 @@ describe("medications and delivery", () => {
 
 describe("progress", () => {
   it("charts LDL-C from each intake, oldest first, dated by the lab", () => {
-    const followUp = encounter({ id: "enc_2", created_at: "2026-12-01T00:00:00Z", intake_form: { id: "itk_2", data: { ldl_c: 96, ldl_c_date: "2026-11-28" } } });
+    const followUp = encounter({ id: "enc_2", created_at: "2026-12-01T00:00:00Z", intake_form: { id: "itk_2", data: { ldl_c: 96, ldl_c_date: "2026-11-28" }, protocol_version: null } });
     expect(progress(data({ encounters: [followUp, encounter()] }), "lipid_management")).toEqual({
       label: "LDL-C", unit: "mg/dL", readings: [{ date: "2026-08-20", value: 162 }, { date: "2026-11-28", value: 96 }],
     });
   });
 
   it("charts weight in pounds for weight care", () => {
-    const weighed = encounter({ intake_form: { id: "itk_3", data: { weight_kg: 100 } } });
+    const weighed = encounter({ intake_form: { id: "itk_3", data: { weight_kg: 100 }, protocol_version: null } });
     expect(progress(data({ encounters: [weighed] }), "weight_management")?.readings).toEqual([{ date: "2026-09-29", value: 220 }]);
   });
 
