@@ -20,7 +20,7 @@ export const LIPID_SCREENING = [
   ["serious_allergic_reaction_to_lerochol", "I've had a serious allergic reaction to Lerochol (lerodalcibep) or something in it"],
   ["cirrhosis", "I have cirrhosis"],
   ["severe_hepatic_impairment", "I have severe liver impairment"],
-  ["severe_renal_impairment", "Severe kidney disease: dialysis, or stage 4 or 5 kidney disease or kidney failure"],
+  ["severe_kidney_disease", "Severe kidney disease: dialysis, or stage 4 or 5 kidney disease or kidney failure"],
   ["pregnant", "I'm pregnant, or might be"],
   ["breastfeeding", "I'm breastfeeding"],
   ["planning_pregnancy", "I'm trying to conceive or planning a pregnancy"],
@@ -42,7 +42,7 @@ export const LIPID_EMERGENCY_KEYS = LIPID_EMERGENCY_SYMPTOMS.map(([key]) => key)
 
 /** Whole-program hard stops: a yes means no encounter. The two drug allergies only rule out that drug. */
 export const LIPID_HARD_STOPS: LipidScreeningKey[] = [
-  "pregnant", "breastfeeding", "planning_pregnancy", "cirrhosis", "severe_hepatic_impairment", "severe_renal_impairment",
+  "pregnant", "breastfeeding", "planning_pregnancy", "cirrhosis", "severe_hepatic_impairment", "severe_kidney_disease",
   "rare_or_inherited_lipid_disorder",
 ];
 

@@ -30,7 +30,7 @@ export type CarriedField = { field: string; value: string; from: string };
 export type Ask = { kind: "question" | "attestation" | "lab"; what: string; why: string };
 export type HardStop = { rule: string; triggered: boolean; basis: string };
 
-type ScreeningKey = Extract<keyof LipidManagementInitialIntake, LipidScreeningKey | "drug_hypersensitivity" | "pregnancy" | "currently_taking_cyclosporine">; // v1 names the generated types still carry
+type ScreeningKey = Extract<keyof LipidManagementInitialIntake, LipidScreeningKey | "drug_hypersensitivity" | "pregnancy" | "currently_taking_cyclosporine" | "severe_renal_impairment">; // v1 names the generated types still carry
 
 /** Declared intake fields we can fill, plus the protocol's panel as undeclared extras. */
 export type IntakeDraft = Omit<LipidManagementInitialIntake, ScreeningKey> & Record<string, unknown>;
