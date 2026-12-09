@@ -1,0 +1,197 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "indication": {
+      "type": "string",
+      "minLength": 1,
+      "enum": [
+        "hypercholesterolemia",
+        "cardiovascular_risk_reduction"
+      ]
+    },
+    "familial_hypercholesterolemia": {
+      "type": "string",
+      "minLength": 1,
+      "enum": [
+        "none",
+        "heterozygous",
+        "homozygous",
+        "unknown"
+      ]
+    },
+    "established_atherosclerotic_cardiovascular_disease": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "recent_cardiac_condition": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "drug_hypersensitivity": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "cirrhosis": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "severe_hepatic_impairment": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "severe_renal_impairment": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "pregnancy": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "currently_taking_cyclosporine": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "current_lipid_medications": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "statin_intolerance": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "asian_ancestry": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "uncontrolled_hypothyroidism": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "statin_interacting_medications": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "active_liver_disease": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "latex_allergy": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "current_medications": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "allergies": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "\\S"
+      }
+    },
+    "medications_allergies": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "pregnant": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "breastfeeding": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "planning_pregnancy": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "lipid_disorder_needing_specialist": {
+      "type": "string"
+    },
+    "emergency_symptoms_now": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "enum": [
+          "chest_pain_or_pressure",
+          "new_weakness_or_numbness",
+          "facial_droop_or_speech_trouble",
+          "severe_shortness_of_breath",
+          "throat_or_facial_swelling"
+        ]
+      }
+    }
+  },
+  "required": [
+    "indication",
+    "familial_hypercholesterolemia",
+    "established_atherosclerotic_cardiovascular_disease",
+    "recent_cardiac_condition",
+    "drug_hypersensitivity",
+    "cirrhosis",
+    "severe_hepatic_impairment",
+    "severe_renal_impairment",
+    "currently_taking_cyclosporine"
+  ],
+  "allOf": [
+    {
+      "anyOf": [
+        {
+          "required": [
+            "pregnant",
+            "breastfeeding",
+            "planning_pregnancy"
+          ]
+        },
+        {
+          "required": [
+            "pregnancy"
+          ]
+        }
+      ]
+    }
+  ]
+}
