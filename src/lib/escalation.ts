@@ -30,7 +30,7 @@ export type CarriedField = { field: string; value: string; from: string };
 export type Ask = { kind: "question" | "attestation" | "lab"; what: string; why: string };
 export type HardStop = { rule: string; triggered: boolean; basis: string };
 
-type ScreeningKey = Extract<keyof LipidManagementInitialIntake, LipidScreeningKey | "drug_hypersensitivity" | "pregnancy" | "currently_taking_cyclosporine" | "severe_renal_impairment">; // v1 names: the spec (lithos d3bc730d) still documents LipidManagementInitialIntake as v1; v2 is only in GET /v1/protocols/lipid_pcsk9/intake
+type ScreeningKey = Extract<keyof LipidManagementInitialIntake, LipidScreeningKey | "drug_hypersensitivity" | "pregnancy" | "currently_taking_cyclosporine" | "severe_renal_impairment">; // lipid_management's names: membership plans keep the deprecated intake (lib/lithos/types.ts)
 
 /** Declared intake fields we can fill, plus the protocol's panel as undeclared extras. */
 export type IntakeDraft = Omit<LipidManagementInitialIntake, ScreeningKey> & Record<string, unknown>;
