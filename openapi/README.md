@@ -18,10 +18,10 @@ Copied from `lithoshealth/lithos` at `d3bc730d` (2026-12-08),
 
 ## Intake types
 
-The spec carries no intake types. Each intake's shape is a JSON Schema download
-from the API reference's Intake Schemas list, one file per protocol version:
-`/schemas/<Intake>.v<N>.json`. The ones the app sends are copied into
-`intakes/`, and their types are generated from them:
+The spec carries no intake types. Each intake's shape is a JSON Schema, one per
+protocol version. The ones the app sends are saved in `intakes/` as
+`<Intake>.v<N>.json`, where `<N>` is the protocol version, and their types are
+generated from them:
 
 ```sh
 npm run intake:types   # writes src/lib/lithos/intakes.d.ts, one <Intake>V<N> type per file
@@ -35,11 +35,24 @@ npm run intake:types   # writes src/lib/lithos/intakes.d.ts, one <Intake>V<N> ty
 | `LipidManagementInitialIntake.v1.json` | `LipidManagementInitialIntake` | the membership side, `lipid_management` |
 | `LipidManagementFollowUpIntake.v1.json` | `LipidManagementFollowUpIntake` | the recheck, `lipid_management` |
 
-`lipid_management` is deprecated and has no download of its own; version 1 of
-the shared download takes its answers. When a protocol publishes a new version,
-copy its `.v<N>.json` here, regenerate, point the type in `types.ts` at it, and
-fix what the compiler finds. Read the questions themselves from
-`GET /v1/protocols/{protocol}/intake`.
+The three files are `lipid_pcsk9` schemas. `lipid_management` is deprecated and
+has no schema of its own; version 1 of `lipid_pcsk9` takes its answers.
 
-Copied on 2026-12-09, built from `lithoshealth/lithos`
-`api/swagger/v1/protocol-intakes.json` the way the docs build writes the downloads.
+### Add a version
+
+When a protocol publishes a new version:
+
+1. Get its JSON Schema, in either of two ways:
+   - In the partner app, open the protocol under Protocols
+     ([production](https://app.lithoshealth.com/protocols),
+     [sandbox](https://app-sandbox.lithoshealth.com/protocols)), pick the version
+     and the intake, and click **Download JSON Schema**.
+   - Call `GET /v1/protocols/lipid_pcsk9/intake?encounter_type=initial&version=2`
+     and save the value of `json_schema`. Without `version` you get the current
+     one.
+2. Save it here as `<Intake>.v<N>.json`. The partner app names the file after the
+   protocol (`LipidPcsk9InitialIntake.json`), so rename it to match the table.
+3. Run `npm run intake:types`, point the type in `types.ts` at the new version,
+   and fix what the compiler finds.
+
+`GET /v1/protocols/{protocol}/intake` also returns the questions themselves.

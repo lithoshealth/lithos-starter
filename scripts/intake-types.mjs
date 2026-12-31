@@ -1,14 +1,14 @@
 /**
- * Writes src/lib/lithos/intakes.d.ts from the intake JSON Schema downloads in
- * openapi/intakes/. Each file is the download the Lithos API reference links
- * under Intake Schemas, named `<Intake>.v<N>.json` for protocol version N; its
- * type is `<Intake>V<N>`. src/lib/lithos/types.ts names the ones the app sends.
+ * Writes src/lib/lithos/intakes.d.ts from the intake JSON Schemas in
+ * openapi/intakes/ (openapi/README.md says where to get one). Each file is
+ * named `<Intake>.v<N>.json` for protocol version N; its type is
+ * `<Intake>V<N>`. src/lib/lithos/types.ts names the ones the app sends.
  *
  *   npm run intake:types
  *
  * openapi-typescript (the same generator as `api:types`) reads the schemas as
  * the components of a minimal OpenAPI 3.1 document, whose schemas are JSON
- * Schema 2020-12, the downloads' dialect.
+ * Schema 2020-12, the files' dialect.
  */
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import openapiTS, { astToString } from "openapi-typescript";
