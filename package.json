@@ -18,6 +18,7 @@
     "lint": "eslint .",
     "typecheck": "next typegen && tsc --noEmit",
     "api:types": "openapi-typescript openapi/lithos-v1.yaml -o src/lib/lithos/openapi.d.ts",
+    "intake:types": "node scripts/intake-types.mjs",
     "test": "vitest run",
     "db:up": "./scripts/db-up.sh",
     "db:seed": "node db/seed.mjs",

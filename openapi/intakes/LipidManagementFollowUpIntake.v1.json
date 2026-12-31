@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "adherence": {
+      "type": "string",
+      "minLength": 1,
+      "enum": [
+        "on_schedule",
+        "missed_doses"
+      ]
+    },
+    "familial_hypercholesterolemia_responsive": {
+      "type": "string",
+      "minLength": 1,
+      "enum": [
+        "responsive",
+        "non_responsive",
+        "not_applicable"
+      ]
+    },
+    "side_effects": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "health_changes": {
+      "type": "string",
+      "minLength": 1
+    },
+    "pregnant": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "breastfeeding": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    },
+    "planning_pregnancy": {
+      "type": "boolean",
+      "not": {
+        "type": "null"
+      }
+    }
+  },
+  "required": [
+    "adherence"
+  ]
+}

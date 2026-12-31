@@ -6,6 +6,7 @@ import type {
   Encounter,
   EncounterCreate,
   LipidManagementInitialIntake,
+  LipidPcsk9InitialIntake,
   Modality,
   PatientCreate,
 } from "./lithos/types";
@@ -59,7 +60,7 @@ export type JourneyInput = {
   /** The care plan's category — and the protocol the intake is written for. */
   program: ProgramKey;
   /** The program's real intake, or the illustrative one for a program without a written-out intake. */
-  intake: LipidManagementInitialIntake | GenericIntake | DermIntake;
+  intake: LipidPcsk9InitialIntake | LipidManagementInitialIntake | GenericIntake | DermIntake;
   attestationsConfirmed: true;
   resume: { patientId?: string; carePlanId?: string };
   /** The hold the encounter is created with — only for a sync encounter. */
@@ -177,7 +178,9 @@ export function parseJourneyForm(formData: FormData, program: ProgramKey = "lipi
 
 type IntakeResult<T> = { ok: true; value: T } | { ok: false; errors: ApiError[] };
 
-function lipidIntake(formData: FormData, program: ProgramKey): IntakeResult<LipidManagementInitialIntake> {
+type LipidIntake = LipidPcsk9InitialIntake | LipidManagementInitialIntake;
+
+function lipidIntake(formData: FormData, program: ProgramKey): IntakeResult<LipidIntake> {
   const ldlC = Number(field(formData, "ldl_c"));
   const ldlCDate = field(formData, "ldl_c_date");
   const indication = field(formData, "indication");
@@ -199,16 +202,16 @@ function lipidIntake(formData: FormData, program: ProgramKey): IntakeResult<Lipi
   return {
     ok: true,
     value: {
-      indication: indication as LipidManagementInitialIntake["indication"],
+      indication: indication as LipidIntake["indication"],
       ldl_c: ldlC,
       ldl_c_date: ldlCDate,
-      familial_hypercholesterolemia: familialHypercholesterolemia as LipidManagementInitialIntake["familial_hypercholesterolemia"],
+      familial_hypercholesterolemia: familialHypercholesterolemia as LipidIntake["familial_hypercholesterolemia"],
       ...screening,
       ...(emergency ? { emergency_symptoms_now: formData.getAll("emergency_symptoms_now").filter((v): v is string => typeof v === "string" && LIPID_EMERGENCY_KEYS.includes(v)) } : {}),
       // Both lists: required by the PCSK9 intake, optional in the deprecated one. Empty means none.
       current_medications: lines("current_medications"),
       allergies: lines("allergies"),
-    } as unknown as LipidManagementInitialIntake,
+    } as unknown as LipidIntake,
   };
 }
 
